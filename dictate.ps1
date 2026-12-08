@@ -17,6 +17,12 @@
     is pasted into whatever window had focus (e.g. the Copilot CLI prompt).
 
 .EXAMPLE
+    .\dictate.ps1 -Listen -Hotkey Ctrl+Space
+    Use the same gesture as Copilot CLI's own voice mode. Ctrl+Space is global, so
+    it also takes that shortcut away from every other app (IDE completion, IME
+    switching), which is why Ctrl+Alt+Space is the default.
+
+.EXAMPLE
     .\dictate.ps1 -File C:\clip.wav -Language de
     Transcribes an existing audio file.
 
@@ -39,6 +45,7 @@ param(
     [switch]$NoPaste,
     [switch]$ListDevices,
     [switch]$TestPaste,
+    [string]$Hotkey = 'Ctrl+Alt+Space',
     [int]$StopAfter = 0,
     [double]$Gain = 0,
     [string]$Ffmpeg
@@ -78,9 +85,37 @@ public class DctNative {
 '@
 
 $WM_HOTKEY = 0x0312
-$MOD_ALT, $MOD_CONTROL = 0x0001, 0x0002
+$MOD_ALT, $MOD_CONTROL, $MOD_SHIFT, $MOD_WIN, $MOD_NOREPEAT = 0x0001, 0x0002, 0x0004, 0x0008, 0x4000
 $VK_SPACE = 0x20
 $PM_REMOVE = 0x0001
+
+function ConvertTo-Hotkey {
+    # 'Ctrl+Space' -> the modifiers and virtual-key code RegisterHotKey wants
+    param([string]$Spec)
+    $mod = 0
+    $key = $null
+    foreach ($part in ($Spec -split '\+')) {
+        $p = $part.Trim()
+        if (-not $p) { continue }
+        $lower = $p.ToLower()
+        if ($lower -eq 'ctrl' -or $lower -eq 'control') { $mod = $mod -bor $MOD_CONTROL }
+        elseif ($lower -eq 'alt') { $mod = $mod -bor $MOD_ALT }
+        elseif ($lower -eq 'shift') { $mod = $mod -bor $MOD_SHIFT }
+        elseif ($lower -eq 'win' -or $lower -eq 'windows' -or $lower -eq 'meta') { $mod = $mod -bor $MOD_WIN }
+        elseif ($key) { throw "hotkey '$Spec' names more than one key ('$key' and '$p')" }
+        else { $key = $p }
+    }
+    if (-not $key) { throw "hotkey '$Spec' has no key; write it like Ctrl+Space or Ctrl+Alt+D" }
+    if ($key -match '^[A-Za-z]$') { $vk = [int][char]$key.ToUpper() }
+    elseif ($key -match '^[0-9]$') { $vk = 0x30 + [int]$key }
+    elseif ($key -match '^(?i)F([1-9]|1[0-9]|2[0-4])$') { $vk = 0x70 + [int]$key.Substring(1) - 1 }
+    elseif ($key -match '^(?i)space$') { $vk = $VK_SPACE }
+    elseif ($key -match '^(?i)enter$') { $vk = 0x0D }
+    elseif ($key -match '^(?i)tab$') { $vk = 0x09 }
+    else { throw "unknown hotkey key '$key'; use A-Z, 0-9, F1-F24, Space, Enter or Tab" }
+    if ($mod -eq 0) { throw "hotkey '$Spec' needs a modifier (Ctrl, Alt, Shift or Win)" }
+    return @{ Modifiers = [uint32]$mod; Vk = [uint32]$vk; Name = $Spec }
+}
 
 function Resolve-Ffmpeg {
     if ($Ffmpeg) {
@@ -286,11 +321,12 @@ if ($Listen) {
     $id = 1
     $script:isListening = $true
     $null = Test-Server
-    if (-not [DctNative]::RegisterHotKey([IntPtr]::Zero, $id, ($MOD_CONTROL -bor $MOD_ALT), $VK_SPACE)) {
-        throw 'could not register the Ctrl+Alt+Space hotkey (another program may be using it)'
+    $hk = ConvertTo-Hotkey $Hotkey
+    if (-not [DctNative]::RegisterHotKey([IntPtr]::Zero, $id, ($hk.Modifiers -bor $MOD_NOREPEAT), $hk.Vk)) {
+        throw "could not register the $($hk.Name) hotkey (another program may be using it)"
     }
     try {
-        Write-Host "listening on Ctrl+Alt+Space (thread $([DctNative]::GetCurrentThreadId())) - device: $script:deviceName" -ForegroundColor Cyan
+        Write-Host "listening on $($hk.Name) (thread $([DctNative]::GetCurrentThreadId())) - device: $script:deviceName" -ForegroundColor Cyan
         Write-Host 'press Ctrl+C to stop' -ForegroundColor DarkGray
         $msg = New-Object DctNative+MSG
         $recorder = $null

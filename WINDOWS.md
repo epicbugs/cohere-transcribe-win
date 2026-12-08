@@ -171,7 +171,8 @@ clipboard — optionally pasting it into the window you were typing in.
 Options: `-Server` (default `http://127.0.0.1:8777`), `-Device` (DirectShow audio device, defaults to
 the first one), `-Language` (`en`, or any of the 14 supported codes), `-Mode verbatim|clean`,
 `-Model nano|full`, `-Gain <dB>` (boost a quiet microphone before transcription), `-Paste` (one-shot
-mode; `-Listen` pastes by default, `-NoPaste` turns it off), `-Ffmpeg <path>`, `-TestPaste` (checks
+mode; `-Listen` pastes by default, `-NoPaste` turns it off), `-Ffmpeg <path>`, `-Hotkey` (the
+`-Listen` toggle, default `Ctrl+Alt+Space`; see below), `-TestPaste` (checks
 the paste plumbing without touching the microphone — see Troubleshooting).
 
 ### Talking to Copilot CLI with the Cohere model
@@ -188,6 +189,24 @@ powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File .\dictat
 In any window: press **Ctrl+Alt+Space**, speak, press **Ctrl+Alt+Space** again. A short high beep
 means recording started, a low one means it stopped. The text is copied to the clipboard and pasted
 into the window that had focus — in the CLI prompt, review it and press Enter to send.
+
+#### Matching Copilot's own gesture
+
+If you want the same feel as Copilot's built-in voice mode, run the listener on Ctrl+Space:
+
+```powershell
+powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File .\dictate.ps1 -Listen -Hotkey Ctrl+Space
+```
+
+Any combination of `Ctrl`, `Alt`, `Shift` and `Win` with a letter, digit, `F1`–`F24`, `Space`, `Enter`
+or `Tab` works (`-Hotkey Win+Alt+D`, for example). Two caveats before you pick Ctrl+Space:
+
+- A global hotkey beats the app underneath, so Ctrl+Space stops working for IDE completion and for
+  IME input switching while the listener runs.
+- Copilot's built-in Ctrl+Space is separate. With voice mode off it is inert, so there is no clash;
+  if you ever turn `/voice` on, both handlers will fire on the same keys.
+
+That is why the default stays `Ctrl+Alt+Space`.
 
 To start the listener at login, put a shortcut in `shell:startup` (`Win+R` → `shell:startup`) with:
 
