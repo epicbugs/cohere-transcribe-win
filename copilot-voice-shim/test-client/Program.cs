@@ -116,12 +116,15 @@ async Task<JsonElement?> CallAsync(int id, string command)
 string? ReplyString(JsonElement? reply) =>
     reply is { ValueKind: JsonValueKind.String } ? reply.Value.GetString() : null;
 
-var connect = await CallAsync(1, """{"Connect":{"enabled":true,"selectedModel":null,"selectedDevice":null}}""");
+// The CLI always boots with the persisted preference, which is false until voice is turned on.
+// Reporting that through made the CLI decide the service never started and retry until timeout.
+var connect = await CallAsync(1, """{"Connect":{"enabled":false,"selectedModel":null,"selectedDevice":null}}""");
 var snapshot = connect is { ValueKind: JsonValueKind.Object } c
     && c.TryGetProperty("Snapshot", out var s) && s.ValueKind == JsonValueKind.Object
         ? s
         : (JsonElement?)null;
 Check("Connect replies with {Snapshot: ...}", snapshot is not null, connect?.ToString() ?? "(no reply)");
+Check("Connect with enabled:false still reports an enabled engine", snapshot is { } se && se.TryGetProperty("enabled", out var sev) && sev.ValueKind == JsonValueKind.True, snapshot?.ToString() ?? "(no snapshot)");
 var stateKind = snapshot is not null
     && snapshot.Value.TryGetProperty("state", out var state)
     && state.TryGetProperty("kind", out var kindElement)
@@ -171,5 +174,6 @@ static async Task<bool> ReadExactAsync(Stream stream, byte[] buffer, Cancellatio
 
     return true;
 }
+
 
 

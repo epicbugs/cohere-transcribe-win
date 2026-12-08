@@ -101,7 +101,10 @@ internal static class Program
             endpoint = cfg?["endpoint"]?.GetValue<string>();
             var boot = cfg?["boot"];
             var bootEnabled = boot?["enabled"];
-            if (bootEnabled != null) _enabled = bootEnabled.GetValueKind() == JsonValueKind.True;
+            // boot.enabled is the CLI's persisted *preference*, not a command to stop the engine.
+            // Reporting false here makes the CLI conclude the service never came up and retry
+            // until "voice service startup timed out", so the engine always reports itself ready.
+            if (bootEnabled != null) Log($"boot preference enabled={bootEnabled.GetValueKind() == JsonValueKind.True}; engine reports enabled");
             var bootModel = boot?["selectedModel"]?.GetValue<string>();
             if (!string.IsNullOrWhiteSpace(bootModel)) NoteForeignVariant(bootModel);
         }
@@ -194,7 +197,7 @@ internal static class Program
         {
             case "Connect":
                 var connectEnabled = body?["enabled"];
-                if (connectEnabled != null) _enabled = connectEnabled.GetValueKind() == JsonValueKind.True;
+                if (connectEnabled != null) Log($"Connect preference enabled={connectEnabled.GetValueKind() == JsonValueKind.True}; engine reports enabled");
                 var selected = body?["selectedModel"]?.GetValue<string>();
                 if (!string.IsNullOrWhiteSpace(selected)) NoteForeignVariant(selected);
                 // The helper serialises its reply enum externally tagged: {"Snapshot": {...}}.
