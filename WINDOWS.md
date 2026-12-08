@@ -307,6 +307,18 @@ Nano, `/transcribe`, `elapsed` as reported by the app (model inference only, exc
 Live mode with the same 7.3 s clip streamed over `/live`: 6 `partial` events and 1 `final`
 containing the exact sentence (19 words with monotonic timestamps), `done` on stop.
 
+Full 2B model (`--full`), same 5.76 s clip, `model=full`, both models resident:
+
+| Model | Inference | Realtime factor | Text |
+|-------|-----------|-----------------|------|
+| `full` (2B) | 2.46 – 2.49 s | **2.3×** | exact sentence, 18 timestamped words |
+| `nano` (450M) | 0.95 – 1.00 s | 5.8 – 6.0× | identical text |
+
+Both models loaded together use ~10.2 GB working set (~15 GB private) and take about 10 s to
+reach `ready` from a warm cache. Note nano is *slower* when the 2B model is also resident (5.8×
+instead of 8×) — memory bandwidth, not threads. Only pass `--full` if you need the 2B model: it
+roughly halves nano's throughput and adds a 4.3 GB download.
+
 Two things worth knowing:
 
 - **More threads is slower here.** 16 hyperthreads scored worse than torch's default 8 on this
