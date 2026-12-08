@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>cohere-voice-shim</AssemblyName>
+    <RootNamespace>CohereVoiceShim</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <!-- test-client is a separate project living underneath this one; keep its
+       sources and generated files out of the shim's globs. -->
+  <ItemGroup>
+    <Compile Remove="test-client\**" />
+    <None Remove="test-client\**" />
+    <None Remove="out\**" />
+  </ItemGroup>
+
+</Project>

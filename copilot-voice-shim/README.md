@@ -1,0 +1,161 @@
+# cohere-voice-shim
+
+Makes Copilot CLI's built-in **`/voice`** mode transcribe with the local
+[`cohere-transcribe-ui`](../README.md) server instead of Foundry Local.
+
+Copilot CLI does not have a setting for a custom speech-to-text endpoint. It spawns a helper
+executable, talks to it over a named pipe in JSON, and that helper is a Foundry Local model runner.
+This project is a drop-in replacement executable that speaks the same protocol but sends the audio
+to `http://127.0.0.1:8777/transcribe` instead.
+
+Nothing in Copilot is patched: the CLI reads the helper's filename from a one-line file called
+`copilot-voice.path`, so installing means pointing that file at `cohere-voice-shim.exe`.
+
+## Requirements
+
+| | |
+|---|---|
+| Copilot CLI | 1.0.122 (the protocol is unversioned; see [Limitations](#limitations)) |
+| .NET SDK | 11 or newer, to build (the published exe is framework-dependent) |
+| ffmpeg | on `PATH`, for microphone capture (`winget install Gyan.FFmpeg`) |
+| Cohere server | running locally — `..\run-windows.ps1`, or `.venv\Scripts\python.exe ..\server.py` |
+
+## Build and test
+
+```powershell
+cd copilot-voice-shim
+dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o out
+```
+
+`test-shim.ps1` exercises the whole path without touching the Copilot install: it synthesises a WAV
+with SAPI, starts the shim against a throwaway pipe, and drives it with `test-client`, which speaks
+the same protocol the CLI does.
+
+```powershell
+.\test-shim.ps1                      # synthesised speech, asserts on the transcript
+.\test-shim.ps1 -Mic -RecordSeconds 6  # real microphone, prints whatever it hears
+```
+
+Expected tail of a passing run:
+
+```
+PASS result.kind is committed
+TRANSCRIPT: The quick brown fox jumps over the lazy dog near the riverbank.
+0 failure(s)
+```
+
+## Install
+
+```powershell
+.\install-voice-shim.ps1            # add -DryRun to see the plan, -SkipSettings to leave settings.json alone
+```
+
+The script finds every Copilot CLI version that has a voice helper (newest wins), copies
+`cohere-voice-shim.exe` next to it, backs the original filename up to `copilot-voice.path.stock`,
+points `copilot-voice.path` at the shim, and sets `voice.enabled = true` in
+`~/.copilot/settings.json` (backing it up to `settings.json.bak-voice-shim`). Re-running it refreshes
+the installed exe and is otherwise a no-op.
+
+Then restart Copilot CLI and press **Ctrl+Space**, or run `/voice on`. The shim logs to
+`%TEMP%\cohere-voice-shim\shim.log` — that file is the first place to look when something is wrong.
+
+## Uninstall
+
+```powershell
+.\uninstall-voice-shim.ps1          # add -DryRun to see the plan, -KeepSettings to keep voice enabled
+```
+
+Restores `copilot-voice.path` from `.stock`, deletes the shim and its marker, and puts
+`settings.json` back from its backup. Because the settings file is restored wholesale, edits made to
+it since installing are lost — pass `-KeepSettings` if that matters.
+
+## How it works
+
+Copilot starts the helper with **no arguments**, working directory `prebuilds\win32-x64`, and one
+environment variable:
+
+```jsonc
+// COPILOT_VOICE_SERVICE_CONFIG
+{
+  "home": "C:\\Users\\you\\.copilot",
+  "cache": "C:\\Users\\you\\AppData\\Local\\copilot",
+  "endpoint": "\\\\.\\pipe\\copilot-voice-<random>",   // the pipe the helper must serve
+  "boot": { "enabled": true, "selectedModel": null, "selectedDevice": null }
+}
+```
+
+Frames on that pipe are a 4-byte little-endian length followed by UTF-8 JSON. Commands arrive as
+`{"id": <n>, "command": {"<Name>": <body>}}` and are answered with the `id` they carried.
+
+Replies are a two-element tuple — the externally tagged form of the Rust enum the real helper
+serialises — where `["Unit"]`-style variants are the bare string:
+
+```jsonc
+{"Reply": [1, {"Snapshot": { /* state */ }}]}
+{"Reply": [2, "Unit"]}
+{"Reply": [5, {"kind": "committed", "text": "hello there"}]}
+```
+
+Events are pushed unsolicited, the useful ones being:
+
+```jsonc
+{"Event": {"type": "state", "snapshot": { /* state */ }}}
+{"Event": {"type": "sessionPreview", "sessionId": "...", "partialTranscript": "..."}}
+```
+
+`Finish` replies with a flat object; `kind` is `committed`, `discarded` or `lost`, and `lost` carries
+a `reason` of `not-ready`, `mic-error`, `stt-error`, `engine-disabled` or `unknown-session`. The value
+resolved by `Open` is ignored by the CLI.
+
+Commands the shim implements for real: `Connect`, `SetEnabled` (and its `…AndSave` aliases), `Open`,
+`Finish`. Everything else — `RefreshCatalog`, `SelectModel`, `ListDevices`, `DownloadModel`,
+`CancelDownloadAndSave`, `DeleteModelAndSave`, `InstallRuntime`, `SelectAudioDeviceAndSave`,
+`AcknowledgeOperationError` — answers `"Unit"` and re-broadcasts state, because a local HTTP server
+has nothing to download, install or enumerate.
+
+The snapshot it reports advertises exactly one model, so the CLI's model picker has a single choice:
+
+```jsonc
+{
+  "state": { "kind": "ready" },
+  "enabled": true,
+  "selectedTarget": "cohere-transcribe-nano:cpu:1",
+  "models": [{ "variantId": "cohere-transcribe-nano:cpu:1", "displayName": "cohere-transcribe-nano",
+               "device": "CPU", "cached": true, "inCatalog": true, "sizeBytes": 0 }],
+  "catalogStatus": "ok",
+  "inFlightDownloads": [], "recording": null,
+  "lastOperationError": null, "selectedDevice": null
+}
+```
+
+Capturing audio: on `Open` the shim spawns
+`ffmpeg -f dshow -audio_buffer_size 50 -i audio=<device> -ac 1 -ar 16000 -f s16le -` and keeps the
+PCM. The device comes from `COHERE_VOICE_SHIM_DEVICE` or, when unset, the first `(audio)` device in
+`ffmpeg -list_devices true`. On `Finish` the buffer is posted to `/transcribe` as 16 kHz mono WAV and
+the reply becomes the `Finish` result. Expect roughly a second of lead-in before the first sample
+arrives from DirectShow.
+
+## Configuration
+
+| Variable | Effect |
+|---|---|
+| `COHERE_TRANSCRIBE_URL` | server base URL (default `http://127.0.0.1:8777`) |
+| `COHERE_VOICE_SHIM_MODEL` | model key passed to the server (default: the server's default) |
+| `COHERE_VOICE_SHIM_DEVICE` | DirectShow capture device name, overriding auto-detection |
+| `COHERE_VOICE_SHIM_WAV` | skip the microphone and replay a WAV file — used by `test-shim.ps1` |
+| `COHERE_VOICE_SHIM_LOG_DIR` | where `shim.log` goes (default `%TEMP%\cohere-voice-shim`) |
+
+## Limitations
+
+- **Version-locked by nature.** The wire format is an internal protocol. A Copilot CLI update may
+  change it, and the helper is only present in some builds (`1.0.122` has one; several older
+  versions on this machine do not). If `/voice` stops working after an upgrade, check
+  `prebuilds\win32-x64` and re-run the install.
+- **One model, CPU only.** The catalog exists to satisfy the CLI; it is not a real device/model
+  matrix.
+- **No streaming.** Partial transcripts are emitted only after `Finish`, so the CLI cannot show
+  words as you speak. The server transcribes the whole clip in one request.
+- **~1 s capture lead-in** from DirectShow startup, so very short utterances may arrive empty.
+- **The pipe needs a reader.** A write to a named pipe only completes once the peer has a read
+  pending. The real CLI always keeps one outstanding; the bundled `test-client` does the same, and
+  the shim logs `slow send` if a write takes over two seconds.

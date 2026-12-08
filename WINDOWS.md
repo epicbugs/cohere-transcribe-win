@@ -178,8 +178,22 @@ the paste plumbing without touching the microphone — see Troubleshooting).
 ### Talking to Copilot CLI with the Cohere model
 
 Copilot CLI's own `/voice` mode transcribes with Foundry Local and this build documents no setting
-for a custom speech-to-text endpoint, so the way to dictate with *this* model is to run the toggle
-listener and let it paste into the prompt:
+for a custom speech-to-text endpoint. There are two ways to dictate with *this* model.
+
+**Inside `/voice` itself** — [`copilot-voice-shim`](copilot-voice-shim/README.md) replaces the
+Foundry helper with one that posts to this server, so Ctrl+Space and `/voice on` work as normal:
+
+```powershell
+cd copilot-voice-shim
+dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o out
+.\install-voice-shim.ps1     # restart Copilot CLI afterwards
+```
+
+It is a swap of the file Copilot names in `prebuilds\win32-x64\copilot-voice.path`, so it goes away
+with `.\uninstall-voice-shim.ps1` and may need re-installing after a Copilot CLI update. See that
+folder's README for the protocol and the limits (one model, no word-by-word streaming).
+
+**Anywhere, with a hotkey** — run the toggle listener and let it paste into whatever has focus:
 
 ```powershell
 .\run-windows.ps1                                          # leave the server running
