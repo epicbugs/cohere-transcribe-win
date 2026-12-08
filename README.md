@@ -20,6 +20,13 @@ uv pip install "transformers[torch,audio] @ git+https://github.com/huggingface/t
   starlette uvicorn python-multipart websockets
 ```
 
+A release with `cohere_asr_v2` support has since shipped to PyPI, so the following
+works too and avoids tracking `main`:
+
+```bash
+uv pip install "transformers[torch,audio]>=5.27.0" starlette uvicorn python-multipart websockets
+```
+
 ## Run
 
 ```bash
@@ -35,6 +42,22 @@ Options:
 - `--full` - also load the Full 2B model (a 4.3 GB download the first time). This adds a model picker and a *Compare models* button. The Full model loads in the background and becomes selectable when ready.
 - `--host` - address to listen on (default `127.0.0.1`)
 - `--port` - port to listen on (default `8777`)
+- `--device` - `auto`, `cpu`, `cuda` or `dml` (experimental AMD/Intel GPU path; falls back to CPU)
+- `--threads` - CPU threads for inference (default: PyTorch's choice, which is usually best)
+- `--ffmpeg` - path to an ffmpeg binary (default: `%FFMPEG_BIN%`, then `PATH`, then the bundled build)
+- `--download-only` - download the weights and exit
+
+## Windows
+
+Windows 10/11 is supported. Use the PowerShell scripts instead of the bash commands above:
+
+```powershell
+.\setup-windows.ps1     # creates .venv, installs torch + deps, resolves ffmpeg, prefetches Nano
+.\run-windows.ps1       # serves http://127.0.0.1:8777/
+.\dictate.ps1 -Listen   # optional: Ctrl+Alt+Space dictation into any window (pastes the transcript)
+```
+
+See [WINDOWS.md](WINDOWS.md) for the backend matrix (CPU / CUDA / ROCm / DirectML status), ffmpeg resolution order, the Hugging Face symlink disk-usage gotcha, measured CPU speed, microphone-over-HTTPS notes, dictation setup and troubleshooting.
 
 ## Using it
 

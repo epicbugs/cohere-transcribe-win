@@ -1,13 +1,17 @@
 """Local web UI for the Cohere Transcribe 2 speech recognition models (Nano and full).
 
-Run with:  .venv/bin/python server.py   then open http://127.0.0.1:8777/
+Run with:  .venv/bin/python server.py            (macOS/Linux)
+           .venv\\Scripts\\python.exe server.py   (Windows)
+Then open http://127.0.0.1:8777/
 """
 
 import asyncio
 import collections
 import contextlib
+import os
 import re
 import pathlib
+import shutil
 import subprocess
 import threading
 import time
@@ -31,38 +35,114 @@ LANGUAGES = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "
 SAMPLE_RATE = 16_000
 HERE = pathlib.Path(__file__).parent
 
-state = {"device": None, "models": {}, "status": {key: "waiting" for key in MODELS}}
+state = {"device": None, "device_torch": None, "dtype": None, "models": {},
+         "status": {key: "waiting" for key in MODELS}}
 lock = threading.Lock()  # one inference at a time on the GPU
+device_request = "auto"  # --device overrides this; see resolve_device()
+ffmpeg = {"path": None, "source": None}
 
 
 class ModelNotReady(Exception):
     pass
 
 
-def pick_device():
-    if torch.backends.mps.is_available():
-        return "mps"
-    if torch.cuda.is_available():
-        return "cuda"
-    return "cpu"
+class FFmpegMissing(RuntimeError):
+    pass
+
+
+def resolve_device(requested: str):
+    """Return (short name, torch device, dtype) for the requested backend.
+
+    "auto" keeps the upstream order: Metal (macOS) -> CUDA -> CPU. "dml" opts into
+    AMD/Intel GPU acceleration through the optional torch-directml package, which
+    currently pins torch==2.4.1 and cannot be combined with transformers>=5.27;
+    if the import fails we fall back to CPU instead of failing to start.
+    """
+    if requested == "auto":
+        if torch.backends.mps.is_available():
+            requested = "mps"
+        elif torch.cuda.is_available():
+            requested = "cuda"
+        else:
+            requested = "cpu"
+    if requested == "dml":
+        try:
+            import torch_directml
+        except Exception as e:
+            print(f"DirectML is unavailable ({e}); falling back to CPU.")
+            return resolve_device("cpu")
+        return "dml", torch_directml.device(), torch.float32
+    if requested == "cuda":
+        if not torch.cuda.is_available():
+            raise SystemExit("--device cuda was requested but no CUDA device is available")
+        return "cuda", torch.device("cuda"), "auto"
+    if requested == "mps":
+        if not torch.backends.mps.is_available():
+            raise SystemExit("--device mps was requested but Metal is not available")
+        return "mps", torch.device("mps"), "auto"
+    # bfloat16 weights are much slower than float32 on CPU
+    return "cpu", torch.device("cpu"), torch.float32
+
+
+def device_info():
+    """Resolve the device once and cache it, so --device is honoured on first load."""
+    if state["device"] is None:
+        state["device"], state["device_torch"], state["dtype"] = resolve_device(device_request)
+    return state["device"], state["device_torch"], state["dtype"]
+
+
+def device_label():
+    name = state["device"] or resolve_device(device_request)[0]
+    if name == "cpu":
+        return f"cpu ({torch.get_num_threads()} threads)"
+    return name
+
+
+def resolve_ffmpeg(explicit=None):
+    """Find an ffmpeg binary: --ffmpeg, %FFMPEG_BIN%, PATH, then the imageio-ffmpeg wheel."""
+    if ffmpeg["path"]:
+        return ffmpeg["path"]
+    for candidate, source in ((explicit, "--ffmpeg"), (os.environ.get("FFMPEG_BIN"), "FFMPEG_BIN")):
+        if candidate:
+            found = shutil.which(candidate) or (candidate if pathlib.Path(candidate).is_file() else None)
+            if not found:
+                raise FFmpegMissing(f"ffmpeg not found at {candidate!r} (from {source})")
+            ffmpeg.update(path=found, source=source)
+            return found
+    found = shutil.which("ffmpeg")
+    if found:
+        ffmpeg.update(path=found, source="PATH")
+        return found
+    try:
+        from imageio_ffmpeg import get_ffmpeg_exe
+        ffmpeg.update(path=get_ffmpeg_exe(), source="imageio-ffmpeg")
+        return ffmpeg["path"]
+    except Exception:
+        pass
+    raise FFmpegMissing(
+        "ffmpeg was not found. Install it (winget install Gyan.FFmpeg), set FFMPEG_BIN, "
+        "pass --ffmpeg PATH, or install the bundled build with: pip install imageio-ffmpeg"
+    )
 
 
 def load_model(key):
     from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
 
     model_id = MODELS[key]["id"]
-    state["device"] = device = state["device"] or pick_device()
+    name, device, dtype = device_info()
     state["status"][key] = "loading"
-    print(f"Loading {model_id} on {device}...")
+    print(f"Loading {model_id} on {device_label()}...")
     try:
         # Load from the local snapshot directory: with HF_HUB_OFFLINE=1, loading by repo ID
         # silently falls back to the wrong tokenizer for word alignment (its subfolder is skipped)
         from huggingface_hub import snapshot_download
         path = snapshot_download(model_id)
         processor = AutoProcessor.from_pretrained(path)
-        # bfloat16 weights are much slower than float32 on CPU
-        dtype = torch.float32 if device == "cpu" else "auto"
-        model = AutoModelForSpeechSeq2Seq.from_pretrained(path, device_map=device, dtype=dtype)
+        if name == "dml":
+            # DirectML has no accelerate device_map support, so load on CPU and move
+            model = AutoModelForSpeechSeq2Seq.from_pretrained(path, dtype=dtype).to(device)
+        else:
+            model = AutoModelForSpeechSeq2Seq.from_pretrained(path, device_map=name, dtype=dtype)
         state["models"][key] = (processor, model)
         # Warm up so the first real request isn't slow
         transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), "en", "verbatim", True, key)
@@ -77,11 +157,11 @@ def load_model(key):
 
 def decode_audio(data: bytes) -> np.ndarray:
     """Decode any audio/video format ffmpeg understands to 16 kHz mono float32."""
-    proc = subprocess.run(
-        ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", "pipe:0",
-         "-f", "f32le", "-ac", "1", "-ar", str(SAMPLE_RATE), "pipe:1"],
-        input=data, capture_output=True,
-    )
+    cmd = [resolve_ffmpeg(), "-nostdin", "-loglevel", "error", "-i", "pipe:0",
+           "-vn", "-sn", "-f", "f32le", "-ac", "1", "-ar", str(SAMPLE_RATE), "pipe:1"]
+    # CREATE_NO_WINDOW stops a console window flashing up when launched without one
+    kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    proc = subprocess.run(cmd, input=data, capture_output=True, **kwargs)
     if proc.returncode != 0:
         raise ValueError(proc.stderr.decode(errors="replace").strip() or "ffmpeg failed")
     return np.frombuffer(proc.stdout, dtype=np.float32).copy()
@@ -127,7 +207,8 @@ async def robots_txt(request: Request):
 
 async def info(request: Request):
     return JSONResponse({
-        "device": state["device"],
+        "device": device_label(),
+        "ffmpeg": ffmpeg["path"],
         "languages": LANGUAGES,
         "models": [{"key": k, "id": m["id"], "label": m["label"], "status": state["status"][k]}
                    for k, m in MODELS.items() if k in enabled_models],
@@ -153,6 +234,8 @@ async def transcribe_endpoint(request: Request):
     data = await upload.read()
     try:
         audio = await asyncio.to_thread(decode_audio, data)
+    except FFmpegMissing as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
     except ValueError as e:
         return JSONResponse({"error": f"Could not decode audio: {e}"}, status_code=400)
     if len(audio) < SAMPLE_RATE // 10:
@@ -221,6 +304,7 @@ class LiveSession:
         self.continuing = False         # utterance continues a sentence cut by a forced commit
         self.stopping = False
         self.finished = False
+        self.partial_every = PARTIAL_EVERY  # raised when inference is slower than realtime
 
     def _fix(self, text):
         return decapitalize(text) if self.continuing else text
@@ -325,10 +409,13 @@ class LiveSession:
             seg_len = len(self.seg) * FRAME
             if seg_len >= MAX_SEGMENT * SAMPLE_RATE:
                 events += self._force_commit()
-            elif (seg_len - self.last_partial >= PARTIAL_EVERY * SAMPLE_RATE
+            elif (seg_len - self.last_partial >= self.partial_every * SAMPLE_RATE
                   and self.speech * FRAME >= MIN_SPEECH * SAMPLE_RATE):
                 r = self._run(np.concatenate(self.seg), False)
                 self.last_partial = seg_len
+                # On slow hardware (CPU) re-transcribing every 0.3 s of audio cannot keep
+                # up: space the partials out so the backlog does not grow without bound
+                self.partial_every = max(PARTIAL_EVERY, min(MAX_SEGMENT / 2, 2 * r["elapsed"]))
                 events.append({"type": "partial", "text": self._fix(r["text"].strip()), "elapsed": r["elapsed"]})
         return events
 
@@ -408,7 +495,29 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8777)
     parser.add_argument("--full", action="store_true",
                         help="Also load the full 2B model (4.3 GB download), enabling the model picker and comparison")
+    parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda", "mps", "dml"],
+                        help="Where to run the models; dml is the experimental AMD/Intel GPU "
+                             "path through torch-directml (auto: Metal, then CUDA, then CPU)")
+    parser.add_argument("--threads", type=int, help="CPU threads for inference (default: PyTorch's choice)")
+    parser.add_argument("--ffmpeg", help="Path to ffmpeg (default: %%FFMPEG_BIN%%, then PATH, then imageio-ffmpeg)")
+    parser.add_argument("--download-only", action="store_true", help="Download the model weights and exit")
     args = parser.parse_args()
     if args.full:
         enabled_models.append("full")
+    if args.download_only:
+        from huggingface_hub import snapshot_download
+        for key in enabled_models:
+            print(f"Downloading {MODELS[key]['id']}...")
+            snapshot_download(MODELS[key]["id"])
+        raise SystemExit(0)
+    if args.threads:
+        torch.set_num_threads(args.threads)
+    device_request = args.device
+    try:
+        resolve_ffmpeg(args.ffmpeg)
+    except FFmpegMissing as e:
+        raise SystemExit(str(e))
+    print(f"ffmpeg: {ffmpeg['path']} (from {ffmpeg['source']})")
+    device_info()
+    print(f"Device: {device_label()}")
     uvicorn.run(app, host=args.host, port=args.port)

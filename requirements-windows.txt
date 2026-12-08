@@ -1,0 +1,16 @@
+# Windows 10/11 dependencies for cohere-transcribe-ui.
+# Torch and torchaudio are installed separately by setup-windows.ps1, because the
+# index URL (CPU / CUDA / ROCm) depends on the machine.
+#
+# transformers 5.27.0 is the first PyPI release that contains the cohere_asr_v2
+# model and processor, so the upstream "install from git main" workaround is not
+# needed. The [torch] extra also pulls accelerate, which device_map= requires.
+transformers[torch,audio]>=5.27.0
+accelerate>=1.1.0
+starlette>=0.40
+uvicorn>=0.30
+python-multipart>=0.0.9
+websockets>=13
+numpy>=1.26
+# Bundled ffmpeg.exe used only when ffmpeg is not on PATH and %FFMPEG_BIN% is unset
+imageio-ffmpeg>=0.5
