@@ -36,6 +36,7 @@ internal static class Program
             Log($"ignoring model {requested}; serving {VariantId}");
     }
     private static string? _recordingStatus;
+    private static string? _recordingId;
     private static Session? _session;
 
     private static string CohereUrl => (Environment.GetEnvironmentVariable("COHERE_TRANSCRIBE_URL")
@@ -221,13 +222,13 @@ internal static class Program
                 break;
 
             case "Open":
-                var openId = body?["sessionId"]?.GetValue<string>() ?? "";
+                var openId = ReadRecordingId(body);
                 Reply(conn, id, "Unit");
                 await StartSessionAsync(openId);
                 break;
 
             case "Finish":
-                var finishId = body?["sessionId"]?.GetValue<string>() ?? "";
+                var finishId = ReadRecordingId(body);
                 var commit = body?["commit"]?.GetValueKind() == JsonValueKind.True;
                 Reply(conn, id, await FinishSessionAsync(finishId, commit));
                 break;
@@ -244,11 +245,14 @@ internal static class Program
 
     private static async Task StartSessionAsync(string sessionId)
     {
-        if (string.IsNullOrEmpty(sessionId)) { Log("Open without sessionId"); return; }
+        // The CLI's Open may arrive without an identifier; mint one so the session is
+        // still addressable and Finish has something to match against.
+        if (string.IsNullOrEmpty(sessionId)) sessionId = Guid.NewGuid().ToString("N");
         if (_session != null) Log($"replacing stale session {_session.Id}");
 
         var session = new Session(sessionId);
         _session = session;
+        _recordingId = sessionId;
         _recordingStatus = "opening";
         BroadcastState();
 
@@ -263,6 +267,7 @@ internal static class Program
         {
             Log("capture failed: " + e.Message);
             _recordingStatus = null;
+            _recordingId = null;
             _session = null;
             BroadcastState();
             BroadcastEvent(new JsonObject
@@ -277,12 +282,19 @@ internal static class Program
     private static async Task<JsonNode> FinishSessionAsync(string sessionId, bool commit)
     {
         var session = _session;
-        if (session == null || (sessionId != "" && session.Id != sessionId))
+        if (session == null)
         {
             _recordingStatus = null;
+            _recordingId = null;
             BroadcastState();
             return Result("lost", reason: "unknown-session");
         }
+
+        // One recording at a time, so an identifier that does not match is a naming
+        // difference rather than a different session. Discarding would lose the
+        // utterance, so note it and finish the recording we actually have.
+        if (sessionId != "" && session.Id != sessionId)
+            Log($"Finish id {sessionId} != open id {session.Id}; finishing the active session");
 
         _session = null;
         byte[] pcm;
@@ -296,6 +308,7 @@ internal static class Program
             pcm = Array.Empty<byte>();
         }
         _recordingStatus = null;
+        _recordingId = null;
         BroadcastState();
 
         if (!commit) return Result("discarded");
@@ -402,7 +415,9 @@ internal static class Program
             ["models"] = models,
             ["catalogStatus"] = "ok",
             ["inFlightDownloads"] = new JsonArray(),
-            ["recording"] = _recordingStatus == null ? null : new JsonObject { ["status"] = _recordingStatus },
+            ["recording"] = _recordingStatus == null
+                ? null
+                : new JsonObject { ["recordingId"] = _recordingId, ["status"] = _recordingStatus },
             ["lastOperationError"] = null,
             ["selectedDevice"] = null,
         };
@@ -410,6 +425,18 @@ internal static class Program
 
     private static void Reply(Conn conn, long id, JsonNode value) =>
         Send(conn, new JsonObject { ["Reply"] = new JsonArray { id, value } });
+
+    // Open/Finish carry the session identifier as recording_id on the wire; keep the
+    // older spellings working for hand-written clients.
+    private static string ReadRecordingId(JsonNode? body)
+    {
+        foreach (var key in new[] { "recording_id", "recordingId", "sessionId" })
+        {
+            var value = body?[key]?.GetValue<string>();
+            if (!string.IsNullOrEmpty(value)) return value;
+        }
+        return "";
+    }
 
     private static void BroadcastState()
     {

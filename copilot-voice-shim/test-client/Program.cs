@@ -60,6 +60,7 @@ await client.ConnectAsync(15000, token);
 Console.WriteLine($"connected to {pipeName}");
 
 var pending = new ConcurrentDictionary<int, TaskCompletionSource<JsonElement>>();
+var events = new System.Collections.Concurrent.ConcurrentBag<JsonElement>();
 _ = Task.Run(async () =>
 {
     var header = new byte[4];
@@ -75,6 +76,8 @@ _ = Task.Run(async () =>
         Console.WriteLine($"<- {json}");
         JsonElement message;
         using (var document = JsonDocument.Parse(json)) message = document.RootElement.Clone();
+
+        if (message.TryGetProperty("Event", out var evt)) events.Add(evt);
 
         if (message.TryGetProperty("Reply", out var reply)
             && reply.ValueKind == JsonValueKind.Array
@@ -139,12 +142,27 @@ Check("selectedTarget names the cohere model", selectedTarget?.Contains("cohere"
 var setEnabled = await CallAsync(2, """{"SetEnabled":{"enabled":true,"retryFailedModel":false}}""");
 Check("SetEnabled replies Unit", ReplyString(setEnabled) == "Unit", setEnabled?.ToString() ?? "(no reply)");
 
-var open = await CallAsync(4, """{"Open":{"sessionId":"test-session"}}""");
+// The CLI sends the identifier as recording_id; the shim has to accept that spelling.
+var open = await CallAsync(4, """{"Open":{"recording_id":"test-session"}}""");
 Check("Open replies Unit", ReplyString(open) == "Unit", open?.ToString() ?? "(no reply)");
 
 await Task.Delay(TimeSpan.FromSeconds(recordSeconds));
 
-var finish = await CallAsync(5, """{"Finish":{"sessionId":"test-session","commit":true}}""");
+var activeRecording = events
+    .Where(e => e.TryGetProperty("type", out var t) && t.GetString() == "state")
+    .Where(e => e.TryGetProperty("snapshot", out var s) && s.ValueKind == JsonValueKind.Object)
+    .Select(e => e.GetProperty("snapshot"))
+    .Where(s => s.TryGetProperty("recording", out var r) && r.ValueKind == JsonValueKind.Object)
+    .Select(s => s.GetProperty("recording"))
+    .FirstOrDefault(r => r.TryGetProperty("status", out var st) && st.GetString() == "active");
+Check("state event reports an active recording", activeRecording.ValueKind == JsonValueKind.Object, "(no active recording event)");
+var recId = activeRecording.ValueKind == JsonValueKind.Object
+    && activeRecording.TryGetProperty("recordingId", out var rid) && rid.ValueKind == JsonValueKind.String
+    ? rid.GetString()
+    : null;
+Check("recording carries recordingId", recId == "test-session", recId ?? "(missing)");
+
+var finish = await CallAsync(5, """{"Finish":{"recording_id":"test-session","commit":true}}""");
 Check("Finish replies with a result object", finish is { ValueKind: JsonValueKind.Object }, finish?.ToString() ?? "(no reply)");
 var finishKind = finish is { ValueKind: JsonValueKind.Object } f && f.TryGetProperty("kind", out var fk) ? fk.GetString() : null;
 Check("result.kind is committed", finishKind == "committed", finishKind ?? "(missing)");
