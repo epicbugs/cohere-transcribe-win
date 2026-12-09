@@ -170,7 +170,10 @@ var activeRecording = events
     .Select(e => e.GetProperty("snapshot"))
     .Where(s => s.TryGetProperty("recording", out var r) && r.ValueKind == JsonValueKind.Object)
     .Select(s => s.GetProperty("recording"))
-    .FirstOrDefault(r => r.TryGetProperty("status", out var st) && st.GetString() == "active");
+    // Select by id: the object-form probe opens its own session first, and its "active"
+    // event can arrive after this one because capture start is asynchronous.
+    .FirstOrDefault(r => r.TryGetProperty("status", out var st) && st.GetString() == "active"
+        && r.TryGetProperty("recordingId", out var activeId) && activeId.GetString() == "test-session");
 Check("state event reports an active recording", activeRecording.ValueKind == JsonValueKind.Object, "(no active recording event)");
 var recId = activeRecording.ValueKind == JsonValueKind.Object
     && activeRecording.TryGetProperty("recordingId", out var rid) && rid.ValueKind == JsonValueKind.String
