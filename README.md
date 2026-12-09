@@ -85,6 +85,17 @@ tailscale serve --bg --https=8777 http://127.0.0.1:8777
 
 Then open `https://<your-machine>.<your-tailnet>.ts.net:8777/`. Stop serving with `tailscale serve --https=8777 off`.
 
+## Changes from upstream
+
+This is a fork of [simonw/cohere-transcribe-ui](https://github.com/simonw/cohere-transcribe-ui), modified for Windows 10/11. In the terms of Apache 2.0 section 4(b), the changes are:
+
+- `server.py` - new `--device auto|cpu|cuda|mps|dml`, `--threads`, `--ffmpeg` and `--download-only` options; the device and the ffmpeg binary are resolved once and reported in `/info`; ffmpeg is found via the flag, then `%FFMPEG_BIN%`, then `PATH`, then the `imageio-ffmpeg` wheel, and a missing one exits with a readable message instead of a traceback; ffmpeg runs with `CREATE_NO_WINDOW` so no console window flashes up; live partials back off (`self.partial_every`) so hardware slower than realtime does not grow the backlog without bound.
+- `README.md` - the *Windows* section and this one.
+- Added as new files: [WINDOWS.md](WINDOWS.md), `setup-windows.ps1`, `run-windows.ps1`, `serve-hidden.ps1`, `install-server-task.ps1`, `dictate.ps1`, `requirements-windows.txt` and `copilot-voice-shim/` - a C# shim that lets Copilot CLI's `/voice` dictate through this server.
+- Nothing else in the upstream tree is touched: `index.html` and the `fly/` deployment are byte-identical.
+
+Upstream remains the source of the Unix-side behaviour, so fixes there apply here too.
+
 ## License
 
 Apache 2.0, see [LICENSE](LICENSE). The Cohere Transcribe 2 models are also released under Apache 2.0.

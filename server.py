@@ -1,3 +1,6 @@
+# Modified for Windows support in the epicbugs/cohere-transcribe-win fork of
+# simonw/cohere-transcribe-ui (Apache-2.0). See "Changes from upstream" in README.md.
+
 """Local web UI for the Cohere Transcribe 2 speech recognition models (Nano and full).
 
 Run with:  .venv/bin/python server.py            (macOS/Linux)
