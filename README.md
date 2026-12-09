@@ -57,7 +57,13 @@ Windows 10/11 is supported. Use the PowerShell scripts instead of the bash comma
 .\dictate.ps1 -Listen   # optional: Ctrl+Alt+Space dictation into any window (pastes the transcript)
 ```
 
-See [WINDOWS.md](WINDOWS.md) for the backend matrix (CPU / CUDA / ROCm / DirectML status), ffmpeg resolution order, the Hugging Face symlink disk-usage gotcha, measured CPU speed, microphone-over-HTTPS notes, dictation setup and troubleshooting.
+To keep the server running in the background — it starts at logon and survives closing the terminal:
+
+```powershell
+.\install-server-task.ps1          # -Status, -Stop, -Uninstall available
+```
+
+See [WINDOWS.md](WINDOWS.md) for the backend matrix (CPU / CUDA / ROCm / DirectML status), ffmpeg resolution order, the Hugging Face symlink disk-usage gotcha, measured CPU speed, microphone-over-HTTPS notes, dictation setup, keeping the server running and troubleshooting.
 
 ## Using it
 

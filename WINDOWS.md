@@ -41,6 +41,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-windows.ps1
 
 Then open <http://127.0.0.1:8777/>.
 
+To keep the server available without holding a terminal open (needed before you rely on dictation),
+register it as a logon task instead:
+
+```powershell
+.\install-server-task.ps1          # see "Keep the server running" below
+```
+
 ### What `setup-windows.ps1` does
 
 1. Finds a 64-bit Python ≥ 3.11 (`py -3.13`, `-3.12`, `-3.11`, `-3.14`, then `python`) unless `-Python` is given.
@@ -240,6 +247,40 @@ Get-Content "$dir\listener.log"   # should say "listening on Ctrl+Alt+Space (thr
 Stop-Process -Id (Get-Content "$dir\listener.pid")   # to stop it later
 ```
 
+### Keep the server running
+
+A server started from a terminal dies with that terminal, and dictation then fails with a connection
+error. `install-server-task.ps1` registers a hidden scheduled task that starts it at logon instead:
+
+```powershell
+.\install-server-task.ps1              # register + start now
+.\install-server-task.ps1 -Status      # task state, server pid, log paths
+.\install-server-task.ps1 -Stop        # stop the task and the server it owns
+.\install-server-task.ps1 -Uninstall   # remove the task
+```
+
+The task runs as you, with a limited token, only while you are logged on, 20 s after logon. It
+refuses a second copy (it checks `/info` first), so running it twice cannot break the port, and it
+does not touch the logs when the server is already up.
+
+Server output goes to `%TEMP%\cohere-transcribe\`:
+
+| File | Contents |
+|------|----------|
+| `launcher.log` | start/stop events, including "already answering" refusals |
+| `server.out.log` | ffmpeg path, device, model load, request lines |
+| `server.err.log` | HF weight progress, uvicorn banners, tracebacks |
+| `*.log.1` | the previous run of each, kept for one generation |
+
+Two behaviours worth knowing:
+
+- **Stop with `.\install-server-task.ps1 -Stop`, not `Stop-ScheduledTask`.** Task Scheduler only
+  terminates the process its action launched, so a bare stop leaves python orphaned and the port
+  held; `-Stop` kills the server by command line and waits for the port to go quiet.
+- **Re-run the installer if the repository moves** — the task action stores the absolute path to
+  `serve-hidden.ps1`. Moving the checkout, or switching to another venv, needs a fresh
+  `.\install-server-task.ps1`.
+
 ### Notes and limits
 
 - Capture goes through DirectShow, so it obeys **Settings → Privacy & security → Microphone → Let
@@ -379,11 +420,13 @@ of magnitude.
 | Status never leaves `downloading` | The prefetch did not complete. Re-run `.\setup-windows.ps1 -Full`, or `.\.venv\Scripts\python.exe server.py --download-only`. |
 | Very slow first inference | Normal — the first pass pays for lazy weight materialisation and thread warm-up. Subsequent runs are steady-state. |
 | `running scripts is disabled on this system` | `-ExecutionPolicy Bypass` as shown above, or `Unblock-File .\*.ps1`. |
+| `[Errno 10048]` bind failure in `server.err.log`, or dictation hits a stale server | Two servers raced for the port. Stop with `.\install-server-task.ps1 -Stop` (not bare `Stop-ScheduledTask`, which orphans python) and start again; the launcher now refuses a second copy. |
 | Console window flashes on upload | Should not happen — decoding is spawned with `CREATE_NO_WINDOW` on Windows. Report it with the ffmpeg path from `/info`. |
 
 ## Uninstall
 
 ```powershell
+.\install-server-task.ps1 -Uninstall   # stops the server and removes the logon task
 deactivate            # if a venv is active
 Remove-Item -Recurse -Force .venv
 Remove-Item -Recurse -Force "$env:USERPROFILE\.cache\huggingface"   # only if unused by other tools
@@ -394,7 +437,8 @@ Remove-Item -Recurse -Force "$env:USERPROFILE\.cache\huggingface"   # only if un
 - `server.py`: portable device resolution (`--device`, `--threads`), portable ffmpeg resolution
   (`--ffmpeg`, `%FFMPEG_BIN%`, PATH, bundled), `CREATE_NO_WINDOW` decoding, adaptive live partials,
   `--download-only`, and `/info` now reports the device label and ffmpeg path.
-- Added `requirements-windows.txt`, `setup-windows.ps1`, `run-windows.ps1`, `WINDOWS.md`.
+- Added `requirements-windows.txt`, `setup-windows.ps1`, `run-windows.ps1`, `serve-hidden.ps1`,
+  `install-server-task.ps1`, `WINDOWS.md`.
 - Docs: `README.md` gained a Windows section; the PyPI `transformers>=5.27` release is used instead of
   installing from GitHub `main`.
 - `index.html` is untouched. The app is still one process, no build step, no database.
