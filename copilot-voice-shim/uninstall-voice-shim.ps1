@@ -43,6 +43,21 @@ Get-ChildItem $CopilotPkgRoot -Directory | Sort-Object Name -Descending | ForEac
 
     if (-not $installed -and -not (Test-Path $shimPath) -and -not (Test-Path $markerPath)) { return }
 
+    # Installed copies live outside the package folder too (the per-user default).
+    $copies = @(Join-Path $prebuilds $shimName)
+    if (Test-Path $markerPath) {
+        try {
+            $marker = Get-Content $markerPath -Raw | ConvertFrom-Json
+            if ($marker.shim -and [IO.Path]::IsPathRooted([string]$marker.shim)) { $copies += [string]$marker.shim }
+        }
+        catch { Write-Warning "unreadable marker $markerPath; removing only the package copy" }
+    }
+    if (-not (Test-Path $markerPath)) {
+        $defaultCopy = Join-Path $env:LOCALAPPDATA "Programs\cohere-transcribe-win\$shimName"
+        if (Test-Path $defaultCopy) { $copies += $defaultCopy }
+    }
+    $copies = $copies | Select-Object -Unique
+
     Write-Host "version $($_.Name): pointer -> $current"
 
     if ($installed) {
@@ -61,9 +76,28 @@ Get-ChildItem $CopilotPkgRoot -Directory | Sort-Object Name -Descending | ForEac
         }
     }
 
-    foreach ($leftover in @($shimPath, $markerPath)) {
+    foreach ($leftover in @($copies) + @($markerPath)) {
         if (-not (Test-Path $leftover)) { continue }
-        if ($DryRun) { Write-Host "[dry-run] would delete $leftover" } else { Remove-Item $leftover -Force }
+        if ($DryRun) { Write-Host "[dry-run] would delete $leftover" }
+        else {
+            try {
+                Remove-Item $leftover -Force
+                Write-Host "deleted         : $leftover" -ForegroundColor Green
+            }
+            catch {
+                Write-Warning "could not delete $($leftover): a running Copilot CLI still has the helper open. Quit the CLI and delete it by hand."
+            }
+        }
+    }
+
+    # Leave no empty install directory behind when the per-user copy was the only thing in it.
+    if (-not $DryRun) {
+        foreach ($dir in ($copies | ForEach-Object { Split-Path $_ -Parent } | Select-Object -Unique)) {
+            if ($dir -and $dir -ne $prebuilds -and (Test-Path $dir) -and -not (Get-ChildItem $dir -Force)) {
+                Remove-Item $dir -Force
+                Write-Host "deleted         : empty folder $dir" -ForegroundColor Green
+            }
+        }
     }
 }
 

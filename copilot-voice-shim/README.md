@@ -55,14 +55,31 @@ filename up to `copilot-voice.path.stock`, points `copilot-voice.path` at the sh
 `voice.enabled = true` in `~/.copilot/settings.json` (backing it up to `settings.json.bak-voice-shim`).
 Re-running it refreshes the install and is otherwise a no-op.
 
-By default the pointer gets the shim's **full path** (`...\copilot-voice-shim\out\cohere-voice-shim.exe`)
-and nothing is copied into the package folder. The CLI resolves the pointer with a path join, so an
-absolute value simply wins, and that matters on machines where Defender's ASR rule "Use advanced
-protection against ransomware" (`C1DB55AB-C21A-4637-BB3F-A12568109D35`) intermittently refuses to
-launch a freshly built unsigned exe from `%LOCALAPPDATA%\copilot\pkg\...` — the CLI then reports
-`Voice connection closed`. Keep the build output where it is (or rebuild into the same path);
-`-CopyToPackage` restores the older copy-next-to-the-helper behaviour, which is fine when that folder
-is excluded from ASR. The absolute path means the install also breaks if the repo moves.
+The exe is copied to a normal per-user install directory —
+`%LOCALAPPDATA%\Programs\cohere-transcribe-win\cohere-voice-shim.exe` — and the pointer holds that
+absolute path. That keeps working after you delete or move the clone, and it survives a rebuild
+without a re-install. After copying, the script starts the installed exe once with no config: the shim
+exits immediately with code 2 on a missing endpoint, so a clean 2 means Windows let the image load,
+which is exactly what Defender's ASR rules can refuse. If that launch test fails the script stops and
+prints the one-line fix instead of leaving `/voice` broken.
+
+The CLI resolves the pointer with a path join, so any absolute value wins over the package folder.
+That matters because ASR rule "Use advanced protection against ransomware"
+(`C1DB55AB-C21A-4637-BB3F-A12568109D35`) intermittently refuses to launch a freshly built unsigned exe
+from `%LOCALAPPDATA%\copilot\pkg\...`, and the CLI then reports `Voice connection closed`.
+
+Two other placements, for the cases the default does not cover:
+
+| Flag | Where the exe lives | Use when |
+|------|--------------------|----------|
+| `-InRepo` | stays in `.\out`, no copy | the repo is already ASR-excluded and you want the rebuilt exe picked up in place |
+| `-InstallDir D:\tools\cohere-voice` | your choice | `%LOCALAPPDATA%` is not where you keep tools |
+| `-CopyToPackage` | inside Copilot's package folder | that folder is ASR-excluded; this is what a stock helper looks like |
+
+Switching modes deletes the previous mode's copy, since an unused unsigned exe sitting around keeps
+triggering Defender scans. A copy the CLI is still running cannot be deleted — Windows holds the image
+open — so the script warns and leaves it in place instead of failing; the pointer is updated either
+way, and the next install removes it.
 
 Then restart Copilot CLI and press **Ctrl+Space**, or run `/voice on`. The shim logs to
 `%TEMP%\cohere-voice-shim\shim.log` — that file is the first place to look when something is wrong.

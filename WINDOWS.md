@@ -201,10 +201,12 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
 It is a swap of the file Copilot names in `prebuilds\win32-x64\copilot-voice.path`, so it goes away
 with `.\uninstall-voice-shim.ps1` and **must be re-installed after every Copilot CLI update** — each
 new version folder ships its own content-hashed helper name and its own pointer, so voice silently
-falls back to Foundry Local until the script is re-run. The pointer holds the shim's absolute path
-(see [Defender ASR can block the voice helper](#defender-asr-can-block-the-voice-helper)), so keep the
-published exe where it is. See that folder's README for the protocol and the limits (one model, no
-word-by-word streaming).
+falls back to Foundry Local until the script is re-run. The installer copies the exe to
+`%LOCALAPPDATA%\Programs\cohere-transcribe-win\` and points the pointer there, so the clone can be
+moved or deleted afterwards; it also launch-tests the copy and refuses to finish if Defender blocks
+it (see [Defender ASR can block the voice helper](#defender-asr-can-block-the-voice-helper)).
+`-InRepo` keeps the exe in `out\` instead. See that folder's README for the other flags, the protocol
+and the limits (one model, no word-by-word streaming).
 
 **Anywhere, with a hotkey** — run the toggle listener and let it paste into whatever has focus:
 
@@ -357,17 +359,21 @@ transcript server's repo is *not* excluded. Symptom: `Voice engine error: Error:
 closed`, or `Access is denied` when starting the exe by hand. Rebuilding the shim changes its hash and
 resets any accumulated reputation, so the block comes back.
 
-`install-voice-shim.ps1` avoids the rule by default: instead of copying the exe next to the stock
-helper, it writes the shim's **absolute path** into `copilot-voice.path`. The CLI resolves that file
-with a path join, so an absolute value wins, and the exe then runs from `copilot-voice-shim\out\` —
-inside the repo, which is normally the folder already excluded. Consequences:
+`install-voice-shim.ps1` sidesteps the rule: it copies the exe to
+`%LOCALAPPDATA%\Programs\cohere-transcribe-win\` and writes that **absolute path** into
+`copilot-voice.path`. The CLI resolves the file with a path join, so an absolute value wins over the
+package folder. Because the block is reputation-driven, the script then starts the installed copy once
+with no config — the shim exits 2 immediately on a missing endpoint, so a clean 2 proves Windows let
+the image load — and aborts instead of leaving `/voice` broken. Consequences:
 
-- Do not delete or move `copilot-voice-shim\out\cohere-voice-shim.exe`; if the repo moves, re-run
-  `install-voice-shim.ps1` so the pointer follows.
-- `-CopyToPackage` restores the copy-next-to-the-helper layout, which is fine when that folder is
-  excluded from ASR.
-- If you cannot build inside an excluded folder, ask IT for either a Defender *exclusion* on
-  `%LOCALAPPDATA%\copilot\pkg\win32-x64` or an ASR *exclusion* on the shim:
+- The install no longer depends on the clone: you can move or delete the repo, and a rebuild is
+  picked up on the next install. The copy is only stale after you rebuild and do not re-run the
+  installer.
+- `-InRepo` keeps the exe in `copilot-voice-shim\out\` (in the repo, which is usually already
+  excluded) and writes that path instead; `-CopyToPackage` restores the copy-next-to-the-helper
+  layout, which is fine when that folder is excluded from ASR.
+- If the launch test fails and you cannot rebuild inside an excluded folder, ask IT for either a
+  Defender *exclusion* on `%LOCALAPPDATA%\copilot\pkg\win32-x64` or an ASR *exclusion* on the shim:
 
   ```powershell
   Add-MpPreference -AttackSurfaceReductionOnlyExclusions 'C:\path\to\cohere-voice-shim.exe'

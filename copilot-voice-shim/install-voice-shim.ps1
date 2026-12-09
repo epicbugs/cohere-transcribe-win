@@ -9,30 +9,46 @@
     The stock pointer holds nothing but an exe filename in that same folder.
 
     This script backs up the stock filename and writes the shim into the
-    pointer. By default it writes the shim's FULL PATH and leaves the shim where
-    it was built, because Defender's ASR rule "Use advanced protection against
-    ransomware" (C1DB55AB-C21A-4637-BB3F-A12568109D35) intermittently refuses to
-    start a freshly built, unsigned exe from the package folder -- the CLI then
-    reports "Voice connection closed". An absolute path works: the CLI resolves
-    the pointer through PathBuf::join, where an absolute value replaces the
-    package folder. -CopyToPackage restores the old copy-into-package behaviour
-    for machines whose package folder is excluded from ASR.
+    pointer. There are three places the exe itself can live:
+
+      (default)         %LOCALAPPDATA%\Programs\cohere-transcribe-win\
+                        A normal per-user install directory: it survives deleting
+                        the clone, and the pointer keeps working across CLI
+                        updates. The copy is launch-tested afterwards, because
+                        Defender's ASR rules can refuse a freshly built unsigned
+                        exe; if that happens the script stops and tells you which
+                        exclusion to add.
+
+      -InRepo           leave the shim in .\out and write its absolute path. No
+                        copying, and this repo is usually ASR-excluded already.
+
+      -CopyToPackage    copy into Copilot's own package folder, which upstream
+                        behaviour expects but ASR intermittently blocks with
+                        "Voice connection closed".
+
+    Any absolute value works because the CLI resolves the pointer through
+    PathBuf::join, where an absolute path replaces the package folder.
 
     Also enables voice in ~/.copilot/settings.json (backed up once).
 
-    A Copilot CLI update installs a new <version> folder and resets everything,
+    A Copilot CLI update installs a new <version> folder and resets the pointer,
     so re-run this after upgrading. uninstall-voice-shim.ps1 reverses it.
 
 .EXAMPLE
     .\install-voice-shim.ps1
     .\install-voice-shim.ps1 -DryRun
-    .\install-voice-shim.ps1 -CopyToPackage   # only if the package folder is ASR-excluded
+    .\install-voice-shim.ps1 -InstallDir D:\tools\cohere-voice
+    .\install-voice-shim.ps1 -InRepo           # no copy; run straight from .\out
+    .\install-voice-shim.ps1 -CopyToPackage    # only if the package folder is ASR-excluded
 #>
 [CmdletBinding()]
 param(
     [string]$ShimExe = "",
     [string]$CopilotPkgRoot = "",
+    [string]$InstallDir = "",
+    [switch]$InRepo,
     [switch]$CopyToPackage,
+    [switch]$SkipSelfTest,
     [switch]$SkipSettings,
     [switch]$DryRun
 )
@@ -45,6 +61,7 @@ $variantId = 'cohere-transcribe-nano:cpu:1'
 
 if (-not $ShimExe) { $ShimExe = Join-Path $PSScriptRoot "out\$shimName" }
 if (-not $CopilotPkgRoot) { $CopilotPkgRoot = Join-Path $env:LOCALAPPDATA 'copilot\pkg\win32-x64' }
+if (-not $InstallDir) { $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\cohere-transcribe-win' }
 
 if (-not (Test-Path $ShimExe)) {
     throw "shim not built: $ShimExe (run: dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o out)"
@@ -68,11 +85,19 @@ $markerPath = Join-Path $prebuilds 'cohere-voice-shim.install.json'
 $current = (Get-Content $pointerPath -Raw).Trim()
 $shimFull = (Resolve-Path $ShimExe).Path
 $copyPath = Join-Path $prebuilds $shimName
-# The default writes an absolute path. The CLI joins the pointer onto the package
-# folder, and Rust's PathBuf::join discards the base for an absolute path, so the
-# exe runs from wherever it was built (an ASR-excluded folder on this machine).
-$target = if ($CopyToPackage) { $shimName } else { $shimFull }
-$modeText = if ($CopyToPackage) { "copy into package folder ($copyPath)" } else { "absolute path ($shimFull)" }
+$installPath = Join-Path $InstallDir $shimName
+
+$mode = if ($CopyToPackage) { 'package' } elseif ($InRepo) { 'inrepo' } else { 'installdir' }
+$target = switch ($mode) {
+    'package' { $shimName }
+    'inrepo' { $shimFull }
+    default { $installPath }
+}
+$modeText = switch ($mode) {
+    'package' { "copy into package folder ($copyPath)" }
+    'inrepo' { "absolute path to the build output ($shimFull)" }
+    default { "copy to $installPath" }
+}
 $installed = [string]::Equals($current, $target, [StringComparison]::OrdinalIgnoreCase)
 
 Write-Host "copilot version : $version"
@@ -90,19 +115,75 @@ elseif ($installed) {
 
 $stockName = if (Test-Path $stockPath) { (Get-Content $stockPath -Raw).Trim() } else { $current }
 
+function Invoke-LaunchProbe {
+    param([string]$Path)
+    # The shim exits 2 straight away when COPILOT_VOICE_SERVICE_CONFIG is absent, so a
+    # clean 2 proves the image loaded at all -- which is exactly what ASR blocks.
+    # Point the probe's log somewhere else so the real shim.log survives.
+    $savedLog = $env:COHERE_VOICE_SHIM_LOG_DIR
+    $savedCfg = $env:COPILOT_VOICE_SERVICE_CONFIG
+    try {
+        $env:COHERE_VOICE_SHIM_LOG_DIR = Join-Path $env:TEMP 'cohere-voice-shim-selftest'
+        Remove-Item Env:COPILOT_VOICE_SERVICE_CONFIG -ErrorAction SilentlyContinue
+        $proc = Start-Process -FilePath $Path -PassThru -WindowStyle Hidden
+        if (-not $proc.WaitForExit(15000)) { $proc.Kill(); return 'did not exit within 15 s' }
+        if ($proc.ExitCode -ne 2) { return "exit code $($proc.ExitCode), expected 2" }
+        return $null
+    }
+    catch {
+        return ($_.Exception.Message -split "`n")[0]
+    }
+    finally {
+        if ($null -eq $savedLog) { Remove-Item Env:COHERE_VOICE_SHIM_LOG_DIR -ErrorAction SilentlyContinue }
+        else { $env:COHERE_VOICE_SHIM_LOG_DIR = $savedLog }
+        if ($null -ne $savedCfg) { $env:COPILOT_VOICE_SERVICE_CONFIG = $savedCfg }
+    }
+}
+
 if ($DryRun) {
-    if ($CopyToPackage) { Write-Host "[dry-run] would copy $shimFull -> $copyPath" }
-    else { Write-Host "[dry-run] would leave the shim at $shimFull" }
+    switch ($mode) {
+        'package' { Write-Host "[dry-run] would copy $shimFull -> $copyPath" }
+        'inrepo' { Write-Host "[dry-run] would leave the shim at $shimFull" }
+        default {
+            Write-Host "[dry-run] would copy $shimFull -> $installPath"
+            if (-not $SkipSelfTest) { Write-Host "[dry-run] would launch-test $installPath" }
+        }
+    }
     if (-not $installed) { Write-Host "[dry-run] would set copilot-voice.path to $target" }
 }
 else {
-    if ($CopyToPackage) {
+    if ($mode -eq 'package') {
         Copy-Item $shimFull $copyPath -Force
+        Write-Host "copied          : $shimFull -> $copyPath"
     }
-    elseif (Test-Path $copyPath) {
-        # An unused unsigned exe in the package folder keeps triggering Defender scans.
-        Remove-Item $copyPath -Force
-        Write-Host "removed         : stale copy $copyPath" -ForegroundColor Green
+    elseif ($mode -eq 'installdir') {
+        New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+        $srcHash = (Get-FileHash $shimFull -Algorithm SHA256).Hash
+        $dstHash = if (Test-Path $installPath) { (Get-FileHash $installPath -Algorithm SHA256).Hash } else { '' }
+        if ($dstHash -ne $srcHash) {
+            try { Copy-Item $shimFull $installPath -Force }
+            catch {
+                $holder = Get-Process -Name 'cohere-voice-shim' -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Path -eq $installPath }
+                $who = if ($holder) { "PID $($holder.Id -join ', ') is running it" } else { 'another process holds it open' }
+                throw "cannot write $installPath - $who. Quit Copilot CLI (or stop that process) and re-run. ($($_.Exception.Message))"
+            }
+            Write-Host "copied          : $shimFull -> $installPath"
+        }
+        else {
+            Write-Host "up to date      : $installPath"
+        }
+
+        if (-not $SkipSelfTest) {
+            $probe = Invoke-LaunchProbe $installPath
+            if ($probe) {
+                throw "launch self-test failed for $installPath ($probe). Defender ASR can refuse a newly built unsigned exe; either exclude just this file (elevated PowerShell):  Add-MpPreference -AttackSurfaceReductionOnlyExclusions '$installPath'  or install where no exclusion is needed:  .\install-voice-shim.ps1 -InRepo"
+            }
+            Write-Host "launch test     : ok (started, exited 2 on missing config)" -ForegroundColor Green
+        }
+    }
+    else {
+        Write-Host "kept            : $shimFull (no copy)"
     }
 
     if (-not $installed) {
@@ -111,7 +192,7 @@ else {
         @{
             installedAt = (Get-Date).ToString('o')
             copilotVersion = $version
-            mode = $(if ($CopyToPackage) { 'package' } else { 'absolute' })
+            mode = $mode
             shim = $target
             stock = $stockName
         } | ConvertTo-Json | Set-Content $markerPath -Encoding utf8
@@ -119,6 +200,24 @@ else {
     }
     else {
         Write-Host "refreshed       : $target" -ForegroundColor Green
+    }
+
+    # A copy left behind by a previous mode sits there getting scanned on every Defender
+    # pass, unsigned, so remove whichever one this mode does not use. Best effort only:
+    # a shim the CLI is still running holds its own exe open, and that must not stop the
+    # pointer from being written above.
+    foreach ($stale in @(
+        @{ Path = $copyPath; Owned = ($mode -eq 'package') },
+        @{ Path = $installPath; Owned = ($mode -eq 'installdir') }
+    )) {
+        if ($stale.Owned -or -not (Test-Path $stale.Path)) { continue }
+        try {
+            Remove-Item $stale.Path -Force
+            Write-Host "removed         : stale copy $($stale.Path)" -ForegroundColor Green
+        }
+        catch {
+            Write-Warning "left $($stale.Path) in place: a running helper still has it open. It is harmless until you rebuild; the next install removes it."
+        }
     }
 }
 
@@ -168,3 +267,4 @@ Write-Host "next:"
 Write-Host "  1. start the transcribe server:  ..\run-windows.ps1   (or .venv\Scripts\python.exe ..\server.py)"
 Write-Host "  2. restart Copilot CLI, then:    /voice on"
 Write-Host "  the shim logs to %TEMP%\cohere-voice-shim\shim.log"
+Write-Host "  after a CLI update, re-run this script (each version has its own pointer)"
