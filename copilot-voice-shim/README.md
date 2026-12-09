@@ -58,7 +58,9 @@ Re-running it refreshes the install and is otherwise a no-op.
 The exe is copied to a normal per-user install directory —
 `%LOCALAPPDATA%\Programs\cohere-transcribe-win\cohere-voice-shim.exe` — and the pointer holds that
 absolute path. That keeps working after you delete or move the clone, and it survives a rebuild
-without a re-install. After copying, the script starts the installed exe once with no config: the shim
+without a re-install. (The transcribe server is a separate matter — see `install-server-task.ps1
+-Publish` in [`WINDOWS.md`](../WINDOWS.md#keep-the-server-running) if you want the checkout to be
+disposable too.) After copying, the script starts the installed exe once with no config: the shim
 exits immediately with code 2 on a missing endpoint, so a clean 2 means Windows let the image load,
 which is exactly what Defender's ASR rules can refuse. If that launch test fails the script stops and
 prints the one-line fix instead of leaving `/voice` broken.

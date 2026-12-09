@@ -16,9 +16,17 @@
     user is logged on, and starting it twice is ignored rather than starting a
     second copy on the same port.
 
+    By default the task runs serve-hidden.ps1 from this checkout. -Publish
+    mirrors the runtime (server.py, index.html, serve-hidden.ps1, .venv) into
+    %LOCALAPPDATA%\Programs\cohere-transcribe-win\server and registers the task
+    against that copy, which makes the checkout disposable - at the cost of
+    about 1 GB duplicated and a re-publish whenever server.py changes.
+
 .EXAMPLE
     .\install-server-task.ps1
     .\install-server-task.ps1 -NoStart
+    .\install-server-task.ps1 -Publish
+    .\install-server-task.ps1 -ServerRoot D:\apps\cohere-server
     .\install-server-task.ps1 -Stop
     .\install-server-task.ps1 -Uninstall
     .\install-server-task.ps1 -Status
@@ -26,6 +34,9 @@
 [CmdletBinding()]
 param(
     [string]$TaskName = 'Cohere Transcribe Server',
+    [string]$ServerRoot,
+    [switch]$Publish,
+    [string]$PublishRoot = (Join-Path $env:LOCALAPPDATA 'Programs\cohere-transcribe-win\server'),
     [switch]$Uninstall,
     [switch]$Stop,
     [switch]$Status,
@@ -35,7 +46,32 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$launcher = Join-Path $PSScriptRoot 'serve-hidden.ps1'
+# Mirrored, not hand-picked: server.py resolves index.html from its own folder and
+# serve-hidden.ps1 resolves .venv from $PSScriptRoot, so the copy has to be complete.
+# The model cache is not here - it lives in %USERPROFILE%\.cache\huggingface.
+$publishExcludeDirs = @('.git', 'copilot-voice-shim', 'fly', '__pycache__')
+
+function Publish-Runtime([string]$Target) {
+    if (-not (Test-Path $Target)) { New-Item -ItemType Directory -Force -Path $Target | Out-Null }
+    # /MIR keeps a re-publish in step with the checkout; /XD drops what the server never
+    # reads. Only the checkout's own __pycache__ goes - the bytecode caches inside
+    # .venv\Lib\site-packages are worth keeping, they are what makes a logon start fast.
+    $roboArgs = @($PSScriptRoot, $Target, '/MIR', '/R:1', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS')
+    foreach ($dir in $publishExcludeDirs) { $roboArgs += '/XD'; $roboArgs += (Join-Path $PSScriptRoot $dir) }
+    & robocopy @roboArgs | Out-Null
+    # robocopy reports success in bits: 0-7 are fine, 8+ means a file was left behind.
+    if ($LASTEXITCODE -ge 8) { throw "robocopy failed copying the runtime to $Target (exit $LASTEXITCODE)" }
+    $global:LASTEXITCODE = 0
+}
+
+if ($Publish) {
+    $ServerRoot = $PublishRoot
+}
+elseif (-not $ServerRoot) {
+    $ServerRoot = $PSScriptRoot
+}
+
+$launcher = [IO.Path]::Combine($ServerRoot, 'serve-hidden.ps1')
 $logDir = Join-Path $env:TEMP 'cohere-transcribe'
 
 function Get-ServerProcess {
@@ -50,6 +86,8 @@ if ($Status) {
         "task      : $TaskName ($($task.State))"
         "last run  : $($info.LastRunTime)  result 0x{0:X}" -f $info.LastTaskResult
         "next run  : $($info.NextRunTime)"
+        $actionPath = @($task.Actions | ForEach-Object { if ($_.Arguments -match '-File\s+"?([^"]+)"?') { $matches[1] } }) -join '; '
+        "launcher  : $actionPath"
     }
     else {
         "task      : not registered"
@@ -85,10 +123,16 @@ if ($Status) {
 # orphaned and the port held, so stop it explicitly first.
 function Stop-Server {
     $stopped = 0
+    # Two pythons can match (server.py spawns a child), and killing the parent takes the
+    # child with it, so a later Kill lands on a dead pid - that is not a failure.
     foreach ($proc in @(Get-ServerProcess)) {
         Write-Host "stopping server pid $($proc.ProcessId)"
         $p = Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue
-        if ($p) { $p.Kill() }
+        if ($p) {
+            # A parent/child pair dies together, so the second Kill lands on a stale handle
+            # and throws "Access is denied" - the port check below is the real verdict.
+            try { $p.Kill() } catch { }
+        }
         $stopped++
     }
     if ($stopped -eq 0) { return 0 }
@@ -122,7 +166,11 @@ if ($Uninstall) {
     return
 }
 
-if (-not (Test-Path $launcher)) { throw "launcher missing: $launcher" }
+if ($Publish) {
+    $sourceLauncher = Join-Path $PSScriptRoot 'serve-hidden.ps1'
+    if (-not (Test-Path $sourceLauncher)) { throw "launcher missing: $sourceLauncher" }
+}
+elseif (-not (Test-Path $launcher)) { throw "launcher missing: $launcher" }
 
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
     -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $launcher)
@@ -139,11 +187,23 @@ $settings = New-ScheduledTaskSettingsSet `
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
 
 if ($DryRun) {
+    if ($Publish) { "would publish: $PSScriptRoot -> $ServerRoot" }
     "would register: $TaskName"
     "  action   : powershell.exe $($action.Arguments)"
     "  trigger  : at logon of $env:USERNAME, 20 s delay"
     "  logs     : $logDir  (server.out.log, server.err.log)"
     return
+}
+
+if ($Publish) {
+    # The copy's .venv is what the task will load, so a running server would lock it.
+    if (@(Get-ServerProcess).Count -gt 0) {
+        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        Stop-Server | Out-Null
+    }
+    Publish-Runtime $ServerRoot
+    if (-not (Test-Path $launcher)) { throw "launcher missing after publish: $launcher" }
+    "published runtime: $PSScriptRoot -> $ServerRoot"
 }
 
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `

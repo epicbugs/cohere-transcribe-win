@@ -50,6 +50,9 @@ register it as a logon task instead:
 .\install-server-task.ps1          # see "Keep the server running" below
 ```
 
+Add `-Publish` to run the task from `%LOCALAPPDATA%\Programs\cohere-transcribe-win\server\` instead
+of the checkout, so the clone can be deleted afterwards.
+
 ### What `setup-windows.ps1` does
 
 1. Finds a 64-bit Python ≥ 3.11 (`py -3.13`, `-3.12`, `-3.11`, `-3.14`, then `python`) unless `-Python` is given.
@@ -261,11 +264,26 @@ A server started from a terminal dies with that terminal, and dictation then fai
 error. `install-server-task.ps1` registers a hidden scheduled task that starts it at logon instead:
 
 ```powershell
-.\install-server-task.ps1              # register + start now
-.\install-server-task.ps1 -Status      # task state, server pid, log paths
+.\install-server-task.ps1              # register + start now, running from this checkout
+.\install-server-task.ps1 -Publish     # also copy the runtime out, then run from the copy
+.\install-server-task.ps1 -Status      # task state, launcher path, server pid, log paths
 .\install-server-task.ps1 -Stop        # stop the task and the server it owns
 .\install-server-task.ps1 -Uninstall   # remove the task
 ```
+
+By default the task runs `serve-hidden.ps1` from this checkout, so the repository stays load-bearing:
+delete or move it and dictation fails with a connection error. `-Publish` removes that dependency by
+mirroring the runtime — `server.py`, `index.html`, `serve-hidden.ps1` and the virtual environment —
+into `%LOCALAPPDATA%\Programs\cohere-transcribe-win\server\` and registering the task against the
+copy. That is about 1 GB, because the venv is 800 MB of torch and transformers; the 5 GB of model
+weights are not copied, they stay in `%USERPROFILE%\.cache\huggingface`.
+
+The copy is a mirror, not a link, so **re-run `-Publish` after editing `server.py` or
+`index.html`** — the task keeps serving the old code until you do. `-ServerRoot <path>` registers
+against a runtime somewhere else without copying anything. Both copies of the venv work regardless of
+where they sit, since `python.exe` reads `pyvenv.cfg` next to itself, but the generated
+`Scripts\activate.ps1` still names the checkout — call `.venv\Scripts\python.exe` directly if in
+doubt.
 
 The task runs as you, with a limited token, only while you are logged on, 20 s after logon. It
 refuses a second copy (it checks `/info` first), so running it twice cannot break the port, and it
@@ -285,9 +303,9 @@ Two behaviours worth knowing:
 - **Stop with `.\install-server-task.ps1 -Stop`, not `Stop-ScheduledTask`.** Task Scheduler only
   terminates the process its action launched, so a bare stop leaves python orphaned and the port
   held; `-Stop` kills the server by command line and waits for the port to go quiet.
-- **Re-run the installer if the repository moves** — the task action stores the absolute path to
+- **Re-run the installer if the runtime moves** — the task action stores the absolute path to
   `serve-hidden.ps1`. Moving the checkout, or switching to another venv, needs a fresh
-  `.\install-server-task.ps1`.
+  `.\install-server-task.ps1` (or `-Publish`, which no longer cares where the checkout lives).
 
 ### Notes and limits
 
