@@ -1,6 +1,8 @@
 # Running `cohere-transcribe-ui` on Windows 10/11
 
-This is the Windows port of [simonw/cohere-transcribe-ui](https://github.com/simonw/cohere-transcribe-ui).
+This is the Windows port of [simonw/cohere-transcribe-ui](https://github.com/simonw/cohere-transcribe-ui),
+kept in the fork [epicbugs/cohere-transcribe-win](https://github.com/epicbugs/cohere-transcribe-win)
+— the upstream repository does not contain any of the files below.
 The upstream app is one Python file (`server.py`) plus one static page (`index.html`), so the port is
 small: `server.py` grew a portable device/ffmpeg layer, and everything Windows-specific lives in
 `setup-windows.ps1`, `run-windows.ps1` and this document.
@@ -23,8 +25,8 @@ No GPU is required. CPU inference is the supported baseline; see the [backend ma
 ## Quick start
 
 ```powershell
-git clone https://github.com/simonw/cohere-transcribe-ui.git
-cd cohere-transcribe-ui
+git clone https://github.com/epicbugs/cohere-transcribe-win.git
+cd cohere-transcribe-win
 
 # One-time: create .venv, install torch + deps, resolve ffmpeg, prefetch Nano weights
 .\setup-windows.ps1
@@ -336,7 +338,7 @@ Real-time scanning slows model load noticeably (thousands of small files in `.ve
 Optional exclusion, elevated:
 
 ```powershell
-Add-MpPreference -ExclusionPath 'C:\path\to\cohere-transcribe-ui'
+Add-MpPreference -ExclusionPath 'C:\path\to\cohere-transcribe-win'
 ```
 
 Only do this for a directory you trust.
