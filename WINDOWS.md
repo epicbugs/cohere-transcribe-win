@@ -285,6 +285,11 @@ where they sit, since `python.exe` reads `pyvenv.cfg` next to itself, but the ge
 `Scripts\activate.ps1` still names the checkout — call `.venv\Scripts\python.exe` directly if in
 doubt.
 
+The two modes are interchangeable and nothing is thrown away by switching: a plain
+`.\install-server-task.ps1` puts the task back on the checkout (useful while editing `server.py`,
+when you want every change live without a re-publish), and `-Publish` sends it back to the copy.
+`-Status` prints the launcher the task actually uses, so you never have to guess which one is live.
+
 The task runs as you, with a limited token, only while you are logged on, 20 s after logon. It
 refuses a second copy (it checks `/info` first), so running it twice cannot break the port, and it
 does not touch the logs when the server is already up.
