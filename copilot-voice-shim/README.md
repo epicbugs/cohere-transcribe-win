@@ -107,6 +107,13 @@ Events are pushed unsolicited, the useful ones being:
 a `reason` of `not-ready`, `mic-error`, `stt-error`, `engine-disabled` or `unknown-session`. The value
 resolved by `Open` is ignored by the CLI.
 
+`Open` and `Finish` identify the recording with `recording_id`; the shim also accepts `recordingId`
+and `sessionId`, and mints an identifier if `Open` arrives without one. Because only one recording
+exists at a time, a `Finish` whose identifier does not match the open one finishes the active
+session rather than discarding the audio. While recording, the snapshot's `recording` carries
+`{"recordingId": "...", "status": "opening" | "active"}` and is `null` otherwise, matching the
+`VoiceRecording` shape the CLI expects.
+
 Commands the shim implements for real: `Connect`, `SetEnabled` (and its `…AndSave` aliases), `Open`,
 `Finish`. Everything else — `RefreshCatalog`, `SelectModel`, `ListDevices`, `DownloadModel`,
 `CancelDownloadAndSave`, `DeleteModelAndSave`, `InstallRuntime`, `SelectAudioDeviceAndSave`,
