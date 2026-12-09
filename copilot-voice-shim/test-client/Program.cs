@@ -203,6 +203,12 @@ if (expect.Length > 0)
 var afterFinish = await CallAsync(6, """{"AcknowledgeOperationError":{}}""");
 Check("connection still usable after Finish", ReplyString(afterFinish) == "Unit", afterFinish?.ToString() ?? "(no reply)");
 
+// Copilot CLI 1.0.123 drops the whole pipe when an event lands on the heels of the Finish
+// reply, which it then reports as "Voice engine error: Error: Voice connection closed" right
+// after inserting the text. The transcript belongs in the reply and nowhere else.
+var previews = events.Where(e => e.TryGetProperty("type", out var eventType) && eventType.GetString() == "sessionPreview").ToList();
+Check("no sessionPreview event accompanies Finish", previews.Count == 0, $"{previews.Count} sent");
+
 Console.WriteLine($"TRANSCRIPT: {text}");
 Console.WriteLine($"{failures.Count} failure(s)");
 return failures.Count == 0 ? 0 : 1;

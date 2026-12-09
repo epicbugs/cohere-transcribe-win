@@ -107,12 +107,15 @@ serialises — where `["Unit"]`-style variants are the bare string:
 Every payload variant is tagged, including `Finish`; an untagged `{kind, text}` fails to deserialize
 in the helper and tears the connection down.
 
-Events are pushed unsolicited, the useful ones being:
+Events are pushed unsolicited, the useful one being:
 
 ```jsonc
 {"Event": {"type": "state", "snapshot": { /* state */ }}}
-{"Event": {"type": "sessionPreview", "sessionId": "...", "partialTranscript": "..."}}
 ```
+
+The helper also defines `sessionPreview` (`sessionId`, `partialTranscript`), `sessionAudio`, `micError`,
+`sttError` and `operationError`; the shim only emits `micError`, and only when capture fails — see the
+note on `Finish` below for why it emits nothing else.
 
 `Finish` replies with `{"Finished": {…}}`; `kind` is `committed`, `discarded` or `lost`, and `lost`
 carries a `reason` of `not-ready`, `mic-error`, `stt-error`, `engine-disabled` or `unknown-session`.
@@ -123,6 +126,12 @@ it: measured latency tolerance is at least 3 s, so a one-second CPU transcriptio
 Nothing may be pushed while that reply is outstanding — a stray `Event` between request and reply
 breaks the helper's request matching, it closes the pipe and the utterance is lost. The shim
 therefore holds events during `Finish` and flushes them immediately after the reply.
+
+Nothing may be pushed *just after* that reply either. An `Event` on its heels races whatever request
+the CLI sends next, and 1.0.123 reacts by dropping the pipe: the text still arrives (it came in the
+reply) but the CLI paints `Voice engine error: Error: Voice connection closed` over it and the voice
+engine stays dead until it is re-armed. This is why the shim sends **no** `sessionPreview`/`sttError`
+event — the state snapshot is the only thing flushed after a `Finish` reply.
 
 `Open` sends the identifier as a bare JSON string (`{"Open": "e2e-1"}`) while `Finish` sends an
 object (`{"Finish": {"recording_id": "e2e-1", "commit": true}}`); the shim accepts a bare string or
@@ -186,8 +195,10 @@ arrives from DirectShow.
   upgrade, check `prebuilds\win32-x64` and re-run the install.
 - **One model, CPU only.** The catalog exists to satisfy the CLI; it is not a real device/model
   matrix.
-- **No streaming.** Partial transcripts are emitted only after `Finish`, so the CLI cannot show
-  words as you speak. The server transcribes the whole clip in one request.
+- **No streaming.** The shim emits no `sessionPreview`, so the CLI cannot show words as you speak:
+  the transcript arrives in one piece when you release the key. Sending a preview used to break the
+  connection (see the `Finish` note above), and the whole clip goes to the server in one request
+  anyway.
 - **~1 s capture lead-in** from DirectShow startup, so very short utterances may arrive empty.
 - **The pipe needs a reader.** A write to a named pipe only completes once the peer has a read
   pending. The real CLI always keeps one outstanding; the bundled `test-client` does the same, and

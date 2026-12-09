@@ -347,23 +347,16 @@ internal static class Program
         {
             var text = await TranscribeAsync(pcm);
             Log($"session {sessionId}: transcript \"{text}\"");
-            BroadcastEvent(new JsonObject
-            {
-                ["type"] = "sessionPreview",
-                ["sessionId"] = sessionId,
-                ["partialTranscript"] = text,
-            });
+            // Deliberately no sessionPreview/sttError event here. The transcript reaches the
+            // CLI in the Finish reply, and 1.0.123's reader drops the whole pipe when an
+            // event in this window does not match its VoiceEvent layout -- which the CLI then
+            // reports as "Voice engine error: Error: Voice connection closed" right after
+            // inserting the text.
             return Result("committed", text: text);
         }
         catch (Exception e)
         {
             Log("transcribe failed: " + e.Message);
-            BroadcastEvent(new JsonObject
-            {
-                ["type"] = "sttError",
-                ["sessionId"] = sessionId,
-                ["subreason"] = "transcription-failed",
-            });
             return Result("lost", reason: "stt-error");
         }
     }
