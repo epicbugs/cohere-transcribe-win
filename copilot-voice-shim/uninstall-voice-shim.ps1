@@ -38,7 +38,8 @@ Get-ChildItem $CopilotPkgRoot -Directory | Sort-Object Name -Descending | ForEac
     if (-not (Test-Path $pointerPath)) { return }
 
     $current = (Get-Content $pointerPath -Raw).Trim()
-    $installed = $current -eq $shimName
+    # The pointer is either a bare filename (package mode) or the shim's full path.
+    $installed = [string]::Equals([IO.Path]::GetFileName($current), $shimName, [StringComparison]::OrdinalIgnoreCase)
 
     if (-not $installed -and -not (Test-Path $shimPath) -and -not (Test-Path $markerPath)) { return }
 

@@ -6,8 +6,17 @@
 .DESCRIPTION
     Copilot CLI spawns its voice helper found via
         %LOCALAPPDATA%\copilot\pkg\win32-x64\<version>\prebuilds\win32-x64\copilot-voice.path
-    which holds nothing but an exe filename in that same folder. This script
-    copies the shim there, backs up the stock filename and flips the pointer.
+    The stock pointer holds nothing but an exe filename in that same folder.
+
+    This script backs up the stock filename and writes the shim into the
+    pointer. By default it writes the shim's FULL PATH and leaves the shim where
+    it was built, because Defender's ASR rule "Use advanced protection against
+    ransomware" (C1DB55AB-C21A-4637-BB3F-A12568109D35) intermittently refuses to
+    start a freshly built, unsigned exe from the package folder -- the CLI then
+    reports "Voice connection closed". An absolute path works: the CLI resolves
+    the pointer through PathBuf::join, where an absolute value replaces the
+    package folder. -CopyToPackage restores the old copy-into-package behaviour
+    for machines whose package folder is excluded from ASR.
 
     Also enables voice in ~/.copilot/settings.json (backed up once).
 
@@ -17,11 +26,13 @@
 .EXAMPLE
     .\install-voice-shim.ps1
     .\install-voice-shim.ps1 -DryRun
+    .\install-voice-shim.ps1 -CopyToPackage   # only if the package folder is ASR-excluded
 #>
 [CmdletBinding()]
 param(
     [string]$ShimExe = "",
     [string]$CopilotPkgRoot = "",
+    [switch]$CopyToPackage,
     [switch]$SkipSettings,
     [switch]$DryRun
 )
@@ -29,6 +40,8 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $shimName = 'cohere-voice-shim.exe'
+# Must match VariantId in Program.cs; the CLI echoes it back in Connect.
+$variantId = 'cohere-transcribe-nano:cpu:1'
 
 if (-not $ShimExe) { $ShimExe = Join-Path $PSScriptRoot "out\$shimName" }
 if (-not $CopilotPkgRoot) { $CopilotPkgRoot = Join-Path $env:LOCALAPPDATA 'copilot\pkg\win32-x64' }
@@ -53,41 +66,59 @@ $pointerPath = Join-Path $prebuilds 'copilot-voice.path'
 $stockPath = Join-Path $prebuilds 'copilot-voice.path.stock'
 $markerPath = Join-Path $prebuilds 'cohere-voice-shim.install.json'
 $current = (Get-Content $pointerPath -Raw).Trim()
+$shimFull = (Resolve-Path $ShimExe).Path
+$copyPath = Join-Path $prebuilds $shimName
+# The default writes an absolute path. The CLI joins the pointer onto the package
+# folder, and Rust's PathBuf::join discards the base for an absolute path, so the
+# exe runs from wherever it was built (an ASR-excluded folder on this machine).
+$target = if ($CopyToPackage) { $shimName } else { $shimFull }
+$modeText = if ($CopyToPackage) { "copy into package folder ($copyPath)" } else { "absolute path ($shimFull)" }
+$installed = [string]::Equals($current, $target, [StringComparison]::OrdinalIgnoreCase)
 
 Write-Host "copilot version : $version"
 Write-Host "helper folder   : $prebuilds"
 Write-Host "pointer now     : $current"
+Write-Host "mode            : $modeText"
 
-if ($current -ne $shimName) {
-    if (-not (Test-Path $stockPath)) {
-        if ($DryRun) { Write-Host "[dry-run] would back up pointer to $stockPath" }
-        else { Copy-Item $pointerPath $stockPath; Write-Host "backed up stock pointer -> copilot-voice.path.stock ($current)" }
-    }
+if (-not $installed -and -not (Test-Path $stockPath)) {
+    if ($DryRun) { Write-Host "[dry-run] would back up pointer to $stockPath" }
+    else { Copy-Item $pointerPath $stockPath; Write-Host "backed up stock pointer -> copilot-voice.path.stock ($current)" }
 }
-else {
-    Write-Host "already installed: copilot-voice.path -> $shimName" -ForegroundColor Green
+elseif ($installed) {
+    Write-Host "already installed: copilot-voice.path -> $target" -ForegroundColor Green
 }
 
 $stockName = if (Test-Path $stockPath) { (Get-Content $stockPath -Raw).Trim() } else { $current }
 
 if ($DryRun) {
-    Write-Host "[dry-run] would copy $ShimExe -> $prebuilds\$shimName"
-    if ($current -ne $shimName) { Write-Host "[dry-run] would set copilot-voice.path to $shimName" }
+    if ($CopyToPackage) { Write-Host "[dry-run] would copy $shimFull -> $copyPath" }
+    else { Write-Host "[dry-run] would leave the shim at $shimFull" }
+    if (-not $installed) { Write-Host "[dry-run] would set copilot-voice.path to $target" }
 }
 else {
-    Copy-Item $ShimExe (Join-Path $prebuilds $shimName) -Force
-    if ($current -ne $shimName) {
-        Set-Content $pointerPath $shimName -NoNewline -Encoding ascii
+    if ($CopyToPackage) {
+        Copy-Item $shimFull $copyPath -Force
+    }
+    elseif (Test-Path $copyPath) {
+        # An unused unsigned exe in the package folder keeps triggering Defender scans.
+        Remove-Item $copyPath -Force
+        Write-Host "removed         : stale copy $copyPath" -ForegroundColor Green
+    }
+
+    if (-not $installed) {
+        # BOM-free and newline-free: the CLI trims but a BOM would corrupt the exe name.
+        [IO.File]::WriteAllText($pointerPath, $target, (New-Object System.Text.UTF8Encoding($false)))
         @{
             installedAt = (Get-Date).ToString('o')
             copilotVersion = $version
-            shim = $shimName
+            mode = $(if ($CopyToPackage) { 'package' } else { 'absolute' })
+            shim = $target
             stock = $stockName
         } | ConvertTo-Json | Set-Content $markerPath -Encoding utf8
-        Write-Host "installed       : copilot-voice.path -> $shimName" -ForegroundColor Green
+        Write-Host "installed       : copilot-voice.path -> $target" -ForegroundColor Green
     }
     else {
-        Write-Host "refreshed       : $(Join-Path $prebuilds $shimName)" -ForegroundColor Green
+        Write-Host "refreshed       : $target" -ForegroundColor Green
     }
 }
 
@@ -96,29 +127,39 @@ if (-not $SkipSettings) {
     if (-not (Test-Path $settingsPath)) { throw "settings file not found: $settingsPath" }
 
     $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
-    $alreadyOn = $settings.PSObject.Properties.Name -contains 'voice' -and $settings.voice -and $settings.voice.enabled -eq $true
+    $hasVoice = $settings.PSObject.Properties.Name -contains 'voice' -and $settings.voice
+    $alreadyOn = $hasVoice -and $settings.voice.enabled -eq $true
+    $currentModel = if ($hasVoice) { $settings.voice.selectedModel } else { $null }
+    $modelStale = -not [string]::Equals($currentModel, $variantId, [StringComparison]::OrdinalIgnoreCase)
 
-    if ($alreadyOn) {
-        Write-Host "settings.json   : voice.enabled already true"
+    if ($alreadyOn -and -not $modelStale) {
+        Write-Host "settings.json   : voice.enabled already true, model $variantId"
     }
     elseif ($DryRun) {
-        Write-Host "[dry-run] would set voice.enabled = true in $settingsPath"
+        if (-not $alreadyOn) { Write-Host "[dry-run] would set voice.enabled = true in $settingsPath" }
+        if ($modelStale) { Write-Host "[dry-run] would set voice.selectedModel '$currentModel' -> $variantId" }
     }
     else {
         $backup = "$settingsPath.bak-voice-shim"
         if (-not (Test-Path $backup)) { Copy-Item $settingsPath $backup; Write-Host "backed up settings.json -> settings.json.bak-voice-shim" }
 
         $voice = [ordered]@{ enabled = $true }
-        if ($settings.PSObject.Properties.Name -contains 'voice' -and $settings.voice) {
+        if ($hasVoice) {
             $settings.voice.PSObject.Properties | ForEach-Object { $voice[$_.Name] = $_.Value }
-            $voice['enabled'] = $true
         }
+        $voice['enabled'] = $true
+        # A leftover Foundry model (e.g. nemotron-…) makes the CLI advertise and try to
+        # download a model the shim cannot serve; point it at the variant we actually expose.
+        $voice['selectedModel'] = $variantId
 
-        if ($settings.PSObject.Properties.Name -contains 'voice') { $settings.voice = $voice }
+        if ($hasVoice) { $settings.voice = $voice }
         else { $settings | Add-Member -NotePropertyName voice -NotePropertyValue $voice }
 
-        $settings | ConvertTo-Json -Depth 100 | Set-Content $settingsPath -Encoding utf8
-        Write-Host "settings.json   : voice.enabled = true" -ForegroundColor Green
+        # BOM-free: the CLI reads this as plain UTF-8 JSON and a BOM breaks strict parsers.
+        $json = $settings | ConvertTo-Json -Depth 100
+        [IO.File]::WriteAllText($settingsPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+        if (-not $alreadyOn) { Write-Host "settings.json   : voice.enabled = true" -ForegroundColor Green }
+        if ($modelStale) { Write-Host "settings.json   : voice.selectedModel '$currentModel' -> $variantId" -ForegroundColor Green }
     }
 }
 

@@ -197,8 +197,12 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
 ```
 
 It is a swap of the file Copilot names in `prebuilds\win32-x64\copilot-voice.path`, so it goes away
-with `.\uninstall-voice-shim.ps1` and may need re-installing after a Copilot CLI update. See that
-folder's README for the protocol and the limits (one model, no word-by-word streaming).
+with `.\uninstall-voice-shim.ps1` and **must be re-installed after every Copilot CLI update** — each
+new version folder ships its own content-hashed helper name and its own pointer, so voice silently
+falls back to Foundry Local until the script is re-run. The pointer holds the shim's absolute path
+(see [Defender ASR can block the voice helper](#defender-asr-can-block-the-voice-helper)), so keep the
+published exe where it is. See that folder's README for the protocol and the limits (one model, no
+word-by-word streaming).
 
 **Anywhere, with a hotkey** — run the toggle listener and let it paste into whatever has focus:
 
@@ -337,6 +341,45 @@ Add-MpPreference -ExclusionPath 'C:\path\to\cohere-transcribe-ui'
 
 Only do this for a directory you trust.
 
+#### Defender ASR can block the voice helper
+
+On a managed machine, attack-surface-reduction rule **"Use advanced protection against ransomware"**
+(`C1DB55AB-C21A-4637-BB3F-A12568109D35`) intermittently refuses to launch a freshly built, unsigned
+exe. That is not malware detection — it never appears in `Get-MpThreatDetection`; it shows up in the
+`Microsoft-Windows-Windows Defender/Operational` log as event **1121** (blocked) with `Path` = the exe
+and `Process Name` = the launcher.
+
+This bites the Cohere voice helper specifically, because Copilot CLI launches it out of its own
+package folder (`%LOCALAPPDATA%\copilot\pkg\win32-x64\<version>\prebuilds\win32-x64`), where the
+transcript server's repo is *not* excluded. Symptom: `Voice engine error: Error: Voice connection
+closed`, or `Access is denied` when starting the exe by hand. Rebuilding the shim changes its hash and
+resets any accumulated reputation, so the block comes back.
+
+`install-voice-shim.ps1` avoids the rule by default: instead of copying the exe next to the stock
+helper, it writes the shim's **absolute path** into `copilot-voice.path`. The CLI resolves that file
+with a path join, so an absolute value wins, and the exe then runs from `copilot-voice-shim\out\` —
+inside the repo, which is normally the folder already excluded. Consequences:
+
+- Do not delete or move `copilot-voice-shim\out\cohere-voice-shim.exe`; if the repo moves, re-run
+  `install-voice-shim.ps1` so the pointer follows.
+- `-CopyToPackage` restores the copy-next-to-the-helper layout, which is fine when that folder is
+  excluded from ASR.
+- If you cannot build inside an excluded folder, ask IT for either a Defender *exclusion* on
+  `%LOCALAPPDATA%\copilot\pkg\win32-x64` or an ASR *exclusion* on the shim:
+
+  ```powershell
+  Add-MpPreference -AttackSurfaceReductionOnlyExclusions 'C:\path\to\cohere-voice-shim.exe'
+  ```
+
+  (elevated; group policy may re-apply and undo it)
+
+Check what is blocking:
+
+```powershell
+Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' |
+    Where-Object { $_.Id -in 1121, 1122 } | Select-Object -First 10 TimeCreated, Id, Message
+```
+
 ### Firewall prompt
 
 Binding to `0.0.0.0` (`-BindAddress 0.0.0.0`) triggers a Windows Defender Firewall prompt for
@@ -421,6 +464,8 @@ of magnitude.
 | Very slow first inference | Normal — the first pass pays for lazy weight materialisation and thread warm-up. Subsequent runs are steady-state. |
 | `running scripts is disabled on this system` | `-ExecutionPolicy Bypass` as shown above, or `Unblock-File .\*.ps1`. |
 | `[Errno 10048]` bind failure in `server.err.log`, or dictation hits a stale server | Two servers raced for the port. Stop with `.\install-server-task.ps1 -Stop` (not bare `Stop-ScheduledTask`, which orphans python) and start again; the launcher now refuses a second copy. |
+| `Voice engine error: Error: Voice connection closed`, or `Access is denied` starting `cohere-voice-shim.exe` | Defender ASR rule `C1DB55AB-…` blocked the unsigned exe inside Copilot's package folder. Re-run `.\install-voice-shim.ps1` (it points `copilot-voice.path` at the absolute path in `copilot-voice-shim\out`, which lives in the excluded repo), or exclude the exe/folder. See "Defender ASR can block the voice helper" above. |
+| `/voice` suddenly offers to download `nemotron-…` / Foundry Local | Copilot CLI updated itself: the new version folder ships its own content-hashed helper and its own `copilot-voice.path`. Re-run `.\install-voice-shim.ps1` (it installs into the newest version) and restart the CLI. |
 | Console window flashes on upload | Should not happen — decoding is spawned with `CREATE_NO_WINDOW` on Windows. Report it with the ffmpeg path from `/info`. |
 
 ## Uninstall

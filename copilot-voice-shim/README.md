@@ -50,11 +50,19 @@ TRANSCRIPT: The quick brown fox jumps over the lazy dog near the riverbank.
 .\install-voice-shim.ps1            # add -DryRun to see the plan, -SkipSettings to leave settings.json alone
 ```
 
-The script finds every Copilot CLI version that has a voice helper (newest wins), copies
-`cohere-voice-shim.exe` next to it, backs the original filename up to `copilot-voice.path.stock`,
-points `copilot-voice.path` at the shim, and sets `voice.enabled = true` in
-`~/.copilot/settings.json` (backing it up to `settings.json.bak-voice-shim`). Re-running it refreshes
-the installed exe and is otherwise a no-op.
+The script finds every Copilot CLI version that has a voice helper (newest wins), backs the original
+filename up to `copilot-voice.path.stock`, points `copilot-voice.path` at the shim, and sets
+`voice.enabled = true` in `~/.copilot/settings.json` (backing it up to `settings.json.bak-voice-shim`).
+Re-running it refreshes the install and is otherwise a no-op.
+
+By default the pointer gets the shim's **full path** (`...\copilot-voice-shim\out\cohere-voice-shim.exe`)
+and nothing is copied into the package folder. The CLI resolves the pointer with a path join, so an
+absolute value simply wins, and that matters on machines where Defender's ASR rule "Use advanced
+protection against ransomware" (`C1DB55AB-C21A-4637-BB3F-A12568109D35`) intermittently refuses to
+launch a freshly built unsigned exe from `%LOCALAPPDATA%\copilot\pkg\...` — the CLI then reports
+`Voice connection closed`. Keep the build output where it is (or rebuild into the same path);
+`-CopyToPackage` restores the older copy-next-to-the-helper behaviour, which is fine when that folder
+is excluded from ASR. The absolute path means the install also breaks if the repo moves.
 
 Then restart Copilot CLI and press **Ctrl+Space**, or run `/voice on`. The shim logs to
 `%TEMP%\cohere-voice-shim\shim.log` — that file is the first place to look when something is wrong.
@@ -171,8 +179,11 @@ arrives from DirectShow.
 
 - **Version-locked by nature.** The wire format is an internal protocol. A Copilot CLI update may
   change it, and the helper is only present in some builds (`1.0.122` has one; several older
-  versions on this machine do not). If `/voice` stops working after an upgrade, check
-  `prebuilds\win32-x64` and re-run the install.
+  versions on this machine do not). **Every CLI update also renames the stock helper** — 1.0.123
+  ships `copilot-voice.cf4d92ff59ee4246abf443e50af46035.exe`, so the new version folder has its own
+  `copilot-voice.path` and voice silently falls back to Foundry Local (it will offer to download
+  `nemotron-…`) until you re-run `install-voice-shim.ps1`. If `/voice` stops working after an
+  upgrade, check `prebuilds\win32-x64` and re-run the install.
 - **One model, CPU only.** The catalog exists to satisfy the CLI; it is not a real device/model
   matrix.
 - **No streaming.** Partial transcripts are emitted only after `Finish`, so the CLI cannot show
