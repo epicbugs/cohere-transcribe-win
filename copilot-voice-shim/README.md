@@ -93,8 +93,11 @@ serialises — where `["Unit"]`-style variants are the bare string:
 ```jsonc
 {"Reply": [1, {"Snapshot": { /* state */ }}]}
 {"Reply": [2, "Unit"]}
-{"Reply": [5, {"kind": "committed", "text": "hello there"}]}
+{"Reply": [5, {"Finished": {"kind": "committed", "text": "hello there"}}]}
 ```
+
+Every payload variant is tagged, including `Finish`; an untagged `{kind, text}` fails to deserialize
+in the helper and tears the connection down.
 
 Events are pushed unsolicited, the useful ones being:
 
@@ -103,16 +106,23 @@ Events are pushed unsolicited, the useful ones being:
 {"Event": {"type": "sessionPreview", "sessionId": "...", "partialTranscript": "..."}}
 ```
 
-`Finish` replies with a flat object; `kind` is `committed`, `discarded` or `lost`, and `lost` carries
-a `reason` of `not-ready`, `mic-error`, `stt-error`, `engine-disabled` or `unknown-session`. The value
-resolved by `Open` is ignored by the CLI.
+`Finish` replies with `{"Finished": {…}}`; `kind` is `committed`, `discarded` or `lost`, and `lost`
+carries a `reason` of `not-ready`, `mic-error`, `stt-error`, `engine-disabled` or `unknown-session`.
+The value resolved by `Open` is ignored by the CLI.
 
-`Open` and `Finish` identify the recording with `recording_id`; the shim also accepts `recordingId`
-and `sessionId`, and mints an identifier if `Open` arrives without one. Because only one recording
-exists at a time, a `Finish` whose identifier does not match the open one finishes the active
-session rather than discarding the audio. While recording, the snapshot's `recording` carries
-`{"recordingId": "...", "status": "opening" | "active"}` and is `null` otherwise, matching the
-`VoiceRecording` shape the CLI expects.
+The reply to `Finish` is the only thing that can carry the transcript back, and the helper waits for
+it: measured latency tolerance is at least 3 s, so a one-second CPU transcription is comfortable.
+Nothing may be pushed while that reply is outstanding — a stray `Event` between request and reply
+breaks the helper's request matching, it closes the pipe and the utterance is lost. The shim
+therefore holds events during `Finish` and flushes them immediately after the reply.
+
+`Open` sends the identifier as a bare JSON string (`{"Open": "e2e-1"}`) while `Finish` sends an
+object (`{"Finish": {"recording_id": "e2e-1", "commit": true}}`); the shim accepts a bare string or
+`recording_id`/`recordingId`/`sessionId` on `Open`, and mints an identifier when none arrives.
+Because only one recording exists at a time, a `Finish` whose identifier does not match the open one
+finishes the active session rather than discarding the audio. While recording, the snapshot's
+`recording` carries `{"recordingId": "...", "status": "opening" | "active"}` and is `null` otherwise,
+matching the `VoiceRecording` shape the CLI expects.
 
 Commands the shim implements for real: `Connect`, `SetEnabled` (and its `…AndSave` aliases), `Open`,
 `Finish`. Everything else — `RefreshCatalog`, `SelectModel`, `ListDevices`, `DownloadModel`,
@@ -124,7 +134,7 @@ The snapshot it reports advertises exactly one model, so the CLI's model picker 
 
 ```jsonc
 {
-  "state": { "kind": "ready" },
+  "state": { "kind": "ready", "variantId": "cohere-transcribe-nano:cpu:1" },
   "enabled": true,
   "selectedTarget": "cohere-transcribe-nano:cpu:1",
   "models": [{ "variantId": "cohere-transcribe-nano:cpu:1", "displayName": "cohere-transcribe-nano",
@@ -134,6 +144,11 @@ The snapshot it reports advertises exactly one model, so the CLI's model picker 
   "lastOperationError": null, "selectedDevice": null
 }
 ```
+
+`state.variantId` is mandatory on a `ready` state: without it the helper cannot deserialize the
+`Connect` reply, closes the pipe and retries every ~62 ms until it reports
+`voice service startup timed out`. `models[].sizeBytes` and a `catalogStatus` are required for the
+same reason.
 
 Capturing audio: on `Open` the shim spawns
 `ffmpeg -f dshow -audio_buffer_size 50 -i audio=<device> -ac 1 -ar 16000 -f s16le -` and keeps the

@@ -134,6 +134,18 @@ var stateKind = snapshot is not null
         ? kindElement.GetString()
         : null;
 Check("state.kind is ready", stateKind == "ready", stateKind ?? "(missing)");
+// Ready without variantId makes the Rust client fail to deserialize the Connect reply, so it
+// closes the pipe and retries every ~62 ms until "voice service startup timed out".
+string? variantId = null;
+if (snapshot is { } stateSnapshot
+    && stateSnapshot.TryGetProperty("state", out var readyState)
+    && readyState.ValueKind == JsonValueKind.Object
+    && readyState.TryGetProperty("variantId", out var vid)
+    && vid.ValueKind == JsonValueKind.String)
+{
+    variantId = vid.GetString();
+}
+Check("ready state carries variantId", !string.IsNullOrWhiteSpace(variantId), variantId ?? "(missing)");
 var selectedTarget = snapshot is not null && snapshot.Value.TryGetProperty("selectedTarget", out var target)
     ? target.GetString()
     : null;
@@ -143,8 +155,12 @@ var setEnabled = await CallAsync(2, """{"SetEnabled":{"enabled":true,"retryFaile
 Check("SetEnabled replies Unit", ReplyString(setEnabled) == "Unit", setEnabled?.ToString() ?? "(no reply)");
 
 // The CLI sends the identifier as recording_id; the shim has to accept that spelling.
-var open = await CallAsync(4, """{"Open":{"recording_id":"test-session"}}""");
-Check("Open replies Unit", ReplyString(open) == "Unit", open?.ToString() ?? "(no reply)");
+var openObject = await CallAsync(3, """{"Open":{"recording_id":"probe-session"}}""");
+Check("Open with recording_id replies Unit", ReplyString(openObject) == "Unit", openObject?.ToString() ?? "(no reply)");
+
+// The helper sends Open's identifier as a bare JSON string; that is the form that must work.
+var open = await CallAsync(4, """{"Open":"test-session"}""");
+Check("Open with a bare string id replies Unit", ReplyString(open) == "Unit", open?.ToString() ?? "(no reply)");
 
 await Task.Delay(TimeSpan.FromSeconds(recordSeconds));
 
@@ -162,8 +178,13 @@ var recId = activeRecording.ValueKind == JsonValueKind.Object
     : null;
 Check("recording carries recordingId", recId == "test-session", recId ?? "(missing)");
 
-var finish = await CallAsync(5, """{"Finish":{"recording_id":"test-session","commit":true}}""");
-Check("Finish replies with a result object", finish is { ValueKind: JsonValueKind.Object }, finish?.ToString() ?? "(no reply)");
+// The reply enum is externally tagged: {"Finished": {kind, text}}. Unwrapped, the client
+// cannot deserialize it and the transcript is lost.
+var finishReply = await CallAsync(5, """{"Finish":{"recording_id":"test-session","commit":true}}""");
+Check("Finish replies with {Finished: ...}", finishReply is { ValueKind: JsonValueKind.Object } fr && fr.TryGetProperty("Finished", out _), finishReply?.ToString() ?? "(no reply)");
+var finish = finishReply is { ValueKind: JsonValueKind.Object } fa && fa.TryGetProperty("Finished", out var inner) && inner.ValueKind == JsonValueKind.Object
+    ? inner
+    : (JsonElement?)null;
 var finishKind = finish is { ValueKind: JsonValueKind.Object } f && f.TryGetProperty("kind", out var fk) ? fk.GetString() : null;
 Check("result.kind is committed", finishKind == "committed", finishKind ?? "(missing)");
 var text = finish is { ValueKind: JsonValueKind.Object } ft && ft.TryGetProperty("text", out var tx) && tx.ValueKind == JsonValueKind.String
@@ -175,7 +196,10 @@ if (expect.Length > 0)
     Check($"transcript mentions '{expect}'", text.Contains(expect, StringComparison.OrdinalIgnoreCase), text);
 }
 
-Console.WriteLine();
+// The transcript reply is the slowest response the shim sends; the pipe has to survive it.
+var afterFinish = await CallAsync(6, """{"AcknowledgeOperationError":{}}""");
+Check("connection still usable after Finish", ReplyString(afterFinish) == "Unit", afterFinish?.ToString() ?? "(no reply)");
+
 Console.WriteLine($"TRANSCRIPT: {text}");
 Console.WriteLine($"{failures.Count} failure(s)");
 return failures.Count == 0 ? 0 : 1;

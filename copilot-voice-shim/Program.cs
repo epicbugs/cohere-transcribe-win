@@ -153,7 +153,23 @@ internal static class Program
             {
                 var frame = await conn.ReadFrameAsync();
                 if (frame == null) break;
-                await HandleAsync(conn, frame);
+                // A malformed command body must not tear down the session: the CLI treats a
+                // closed pipe as a transport failure and aborts the whole recording.
+                try
+                {
+                    await HandleAsync(conn, frame);
+                }
+                catch (Exception e)
+                {
+                    Log($"command failed: {e.Message} ({Trunc(frame, 120)})");
+                    try
+                    {
+                        if (JsonNode.Parse(frame)?["id"] is JsonValue idNode &&
+                            idNode.GetValueKind() == JsonValueKind.Number)
+                            Reply(conn, idNode.GetValue<long>(), "Unit");
+                    }
+                    catch { }
+                }
             }
         }
         catch (Exception e)
@@ -229,8 +245,16 @@ internal static class Program
 
             case "Finish":
                 var finishId = ReadRecordingId(body);
-                var commit = body?["commit"]?.GetValueKind() == JsonValueKind.True;
-                Reply(conn, id, await FinishSessionAsync(finishId, commit));
+                var commit = body is JsonObject finishBody
+                    && finishBody["commit"]?.GetValueKind() == JsonValueKind.True;
+                // Only the Finish reply carries a payload the CLI reads back as the
+                // transcript, and it too is externally tagged: {"Finished": {...}}.
+                JsonNode finished;
+                _deferEvents = true;
+                try { finished = await FinishSessionAsync(finishId, commit); }
+                finally { _deferEvents = false; }
+                Reply(conn, id, new JsonObject { ["Finished"] = finished });
+                FlushDeferredEvents();
                 break;
 
             default:
@@ -409,7 +433,10 @@ internal static class Program
 
         return new JsonObject
         {
-            ["state"] = new JsonObject { ["kind"] = "ready" },
+            // VoiceState::Ready carries the variantId of the loaded model; the CLI's client
+            // rejects the whole snapshot ("Voice connection closed", then a reconnect storm)
+            // if a ready state arrives without one.
+            ["state"] = new JsonObject { ["kind"] = "ready", ["variantId"] = _selectedVariant },
             ["enabled"] = _enabled,
             ["selectedTarget"] = _selectedVariant,
             ["models"] = models,
@@ -426,20 +453,32 @@ internal static class Program
     private static void Reply(Conn conn, long id, JsonNode value) =>
         Send(conn, new JsonObject { ["Reply"] = new JsonArray { id, value } });
 
-    // Open/Finish carry the session identifier as recording_id on the wire; keep the
-    // older spellings working for hand-written clients.
+    // Open/Finish carry the identifier bare on the wire ("Open":"<id>"); Finish adds a
+    // commit flag and may carry it as a field. Keep the older spellings working too.
     private static string ReadRecordingId(JsonNode? body)
     {
+        if (body is JsonValue bare && bare.GetValueKind() == JsonValueKind.String)
+            return bare.GetValue<string>() ?? "";
+        if (body is not JsonObject obj) return "";
         foreach (var key in new[] { "recording_id", "recordingId", "sessionId" })
         {
-            var value = body?[key]?.GetValue<string>();
-            if (!string.IsNullOrEmpty(value)) return value;
+            if (obj[key] is JsonValue value && value.GetValueKind() == JsonValueKind.String)
+                return value.GetValue<string>() ?? "";
         }
         return "";
     }
 
+    // An unsolicited Event frame that lands between a request and its Reply breaks the
+    // client's request matching; it closes the pipe and the utterance is lost. While a
+    // slow command (Finish, which waits for the transcript) is outstanding, hold events
+    // back and flush them once its Reply is on the wire.
+    private static bool _deferEvents;
+    private static readonly List<JsonNode> DeferredEvents = new();
+    private static bool _deferredState;
+
     private static void BroadcastState()
     {
+        if (_deferEvents) { _deferredState = true; return; }
         var payload = new JsonObject
         {
             ["Event"] = new JsonObject { ["type"] = "state", ["snapshot"] = Snapshot() },
@@ -451,10 +490,21 @@ internal static class Program
 
     private static void BroadcastEvent(JsonObject inner)
     {
+        if (_deferEvents) { DeferredEvents.Add(inner.DeepClone()); return; }
         var payload = new JsonObject { ["Event"] = inner };
         Conn[] targets;
         lock (ConnGate) targets = Conns.ToArray();
         foreach (var conn in targets) Send(conn, payload);
+    }
+
+    private static void FlushDeferredEvents()
+    {
+        var events = DeferredEvents.ToArray();
+        DeferredEvents.Clear();
+        var state = _deferredState;
+        _deferredState = false;
+        foreach (var inner in events) BroadcastEvent(inner.AsObject());
+        if (state) BroadcastState();
     }
 
     private static void Send(Conn conn, JsonNode payload)
